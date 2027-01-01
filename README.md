@@ -11,18 +11,18 @@ Manage XRC, run an archive node and explore RasterChain Mainnet from one app for
 | Explorer | Look up blocks, included transactions and addresses on your own node. |
 | Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
 
-Desktop v1.0.0 connects to Mainnet 45780 and includes the [RasterChain v1.0.2 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers.
+Desktop v1.0.1 connects to Mainnet 45780 and includes the [RasterChain v1.0.3 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. This core fixes a hang that could occur when stopping Desktop during block import.
 
 > **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
 
 ## Install
 
-**Windows** — Download `RasterChain-Desktop-Setup-1.0.0-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+**Windows** — Download `RasterChain-Desktop-Setup-1.0.1-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
 
-**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.0_amd64.deb`, then open a terminal in the download folder and run the following command.
+**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.1_amd64.deb`, then open a terminal in the download folder and run the following command.
 
 ```sh
-sudo apt install ./rasterchain-desktop_1.0.0_amd64.deb
+sudo apt install ./rasterchain-desktop_1.0.1_amd64.deb
 ```
 
 Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
