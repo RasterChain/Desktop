@@ -1,14 +1,23 @@
 "use strict";
 
 const {app, Tray, BrowserWindow, Menu, session, ipcMain, shell, dialog, clipboard, powerMonitor} = require("electron");
-const {getAddress} = require("ethers");
-const {createChainView} = require("./chain-view.cjs");
 const {openDiagnostics} = require("./diagnostics.cjs");
-let diagnostics, interrupted = false, confirming = false;
+let historyStore, diagnostics, interrupted = false, confirming = false;
 const {createSettings} = require("./settings.cjs");
 const {createUpdates,releasesURL} = require("./updates.cjs");
 const {createVault} = require("./vault.cjs");
-const {createTransfers} = require("./transfers.cjs");
+// The first wallet state only reads the local profile. Avoid initializing the
+// signing and RPC libraries until a user action actually needs them.
+let transferClient;
+function transfers() {
+  return transferClient ??= require("./transfers.cjs").createTransfers();
+}
+const payments = {
+  balance: (...args) => transfers().balance(...args),
+  review: (...args) => transfers().review(...args),
+  receipt: (...args) => transfers().receipt(...args),
+  send: (...args) => transfers().send(...args)
+};
 const {spawn, execFile} = require("node:child_process");
 const {createHash} = require("node:crypto");
 const fs = require("node:fs");
@@ -163,7 +172,7 @@ async function start(options) {
   const args = argumentsFor(options, dir);
   if (options.mode === "mine") {
     let address;
-    try { address = getAddress(options.beneficiary); }
+    try { address = require("ethers").getAddress(options.beneficiary); }
     catch { throw Error("Check the payout address capitalization and checksum."); }
     confirming = true;
     try {
@@ -192,6 +201,7 @@ async function start(options) {
     status.error = "Could not verify or start the bundled client. Check the extracted files and data directory.";
     return status;
   }
+  if (kind === "miner") historyStore.start(options);
   diagnostics.record(kind + "-start");
   const run = active = {proc, ready: false, stopping: false};
   proc.stdin?.on("error", () => {
@@ -211,6 +221,7 @@ async function start(options) {
     if (active === run) {
       logLine(run, partial);
       active = null;
+      if (kind === "miner") historyStore.finish(run.forced ? "forced" : run.stopping && code === 0 ? "stopped" : "error");
       status.health = null;
       diagnostics.record(kind + (run.stopping && code === 0 && !run.forced ? "-stop" : "-error"));
       status.height = null;
@@ -219,9 +230,16 @@ async function start(options) {
         status.error = null;
       } else {
         status.state = "error";
-        status.error = (run.forced ? "Client shutdown timed out. The process was forcibly stopped. " :
-          "Client exited unexpectedly (" + (signal || code || "closed") + "). ") +
-          (status.logs.at(-1) || status.error || "Check the extracted files, OpenCL driver and local RPC port 18545.");
+        const detail = status.logs.slice(-4).join(" ");
+        status.error = run.forced ?
+          "The node did not stop within 90 seconds and was forced to close. Restart the node to resume syncing." :
+          /address already in use|only one usage of each socket/i.test(detail) ?
+          "Port 18545 is busy. Close the other local node before starting again." :
+          /no space left|disk full/i.test(detail) ?
+          "The local node ran out of disk space. Free space and start it again." :
+          /resource temporarily unavailable|database is locked/i.test(detail) ?
+          "The local database is in use. Wait for the other node to close before restarting." :
+          "The local client stopped unexpectedly. Check Logs before restarting.";
       }
     }
     resolve();
@@ -234,8 +252,10 @@ async function stop() {
   if (!run) return status;
   if (!run.stopping) {
     run.stopping = true;
-    Object.assign(status, {state: "stopping", height: null, error: null});
-    run.proc.stdin?.end();
+    Object.assign(status, {state: "stopping", error: null});
+    // The core stops on a single control byte or EOF. Send both so shutdown
+    // does not depend on when the OS releases its final pipe handle.
+    run.proc.stdin?.end(Buffer.from([1]));
     run.deadline = setTimeout(() => {
       if (active === run) {
         interrupted = run.forced = true;
@@ -250,7 +270,7 @@ async function stop() {
 
 function localView(run) {
   const valid = () => run && active === run && run.ready && !run.stopping;
-  return createChainView((method, params) => new Promise((resolve, reject) => {
+  return require("./chain-view.cjs").createChainView((method, params) => new Promise((resolve, reject) => {
     if (!valid()) return reject(Error());
     const body = JSON.stringify({jsonrpc:"2.0", id:1, method, params});
     const request = http.request({host:"127.0.0.1", port:rpcPort, method:"POST", agent:false,
@@ -301,14 +321,13 @@ async function readStatus() {
 }
 
 function show() {
-  diagnostics = openDiagnostics(app.getPath("userData"));
-  app.on("will-quit", () => { if (!interrupted && !active) diagnostics.close(); });
+  app.on("will-quit", () => { if (!interrupted && !active) diagnostics?.close(); });
   const local = session.fromPartition("persist:rasterchain-gui", {cache: false});
   // Read the packaged renderer from the exact asset list on this session.
   const files = new Map(Object.entries({
     "index.html":"text/html; charset=utf-8", "style.css":"text/css",
     "app.js":"text/javascript", "wallet.js":"text/javascript",
-    "mark.svg":"image/svg+xml", "manrope.woff2":"font/woff2"
+    "wallet-logo.svg":"image/svg+xml", "waves.svg":"image/svg+xml", "mark.svg":"image/svg+xml", "manrope.woff2":"font/woff2"
   }).map(([name,type]) => [page(name), {name,type}]));
   local.protocol.handle("rasterapp", async request => {
     const asset = files.get(request.url);
@@ -330,7 +349,7 @@ function show() {
   });
   const web = win.webContents;
   let transferDialog = false;
-  const wallet = createVault(path.join(app.getPath("userData"), "wallet-45780"), createTransfers(),
+  const wallet = createVault(path.join(app.getPath("userData"), "wallet-45780"), payments,
     async quote => {
       transferDialog = true;
       try {
@@ -422,7 +441,22 @@ function show() {
       try { return await wallet.invoke(request.action, request.input); }
       finally { walletCalls--; }
     },
-    explorer: () => shell.openExternal("https://explorer.rasterchain.org/")
+    sessions:async action=>{
+      if (action==="clear") {
+        const choice = await dialog.showMessageBox(win,{type:"question",title:"Clear mining history",
+          message:"Clear past mining sessions on this device?",detail:"Your active session and on-chain records are kept.",
+          buttons:["Cancel","Clear history"],defaultId:0,cancelId:0,noLink:true});
+        if (choice.response===1 && !quitting) historyStore.clear();
+      }
+      return historyStore.snapshot();
+
+    },
+    explorer: target=>{
+      const base="https://explorer.rasterchain.org/";
+      if (!target) return shell.openExternal(base);
+      if (typeof target!=="string" || !/^(?:address\/0x[a-f0-9]{40}(?:\/(?:mined|rewards))?|(?:block|tx)\/0x[a-f0-9]{64}|block\/[0-9]{1,19})$/i.test(target)) throw Error();
+      return shell.openExternal(base+"#/"+target);
+    }
   })) {
     ipcMain.handle("raster:" + name, (event, options) => {
       if (quitting || web.isDestroyed() || event.sender !== web ||
@@ -434,7 +468,10 @@ function show() {
     });
   }
   win.once("ready-to-show", () => settings.ready(process.argv?.includes("--background")));
-  return win.loadURL(index);
+  historyStore = require("./mining-history.cjs").createMiningHistory(app.getPath("userData"));
+  const loading = win.loadURL(index);
+  diagnostics = openDiagnostics(app.getPath("userData"));
+  return loading;
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();

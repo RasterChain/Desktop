@@ -5,6 +5,23 @@ let busy = false;
 let current = null;
 let requestID = 0;
 let actionError = '';
+const viewStack=[];
+let returning=false;
+let priorClientState;
+let explorerPhase;
+let explorerRevision = 0;
+let explorerLoading = false;
+let explorerResult;
+const explorerHistory = [];
+const explorerHistoryLimit = 16;
+const explorerHelp = {
+  checking:'Checking the local node. You can open the web explorer while you wait.',
+  stopped:'Start the local node from Node to browse the chain.',
+  starting:'The local node is starting. Search will be available when it is ready.',
+  stopping:'The local node is stopping. Use the web explorer or return to Node.',
+  error:'The local node is unavailable. Go to Node for status and restart options.',
+  unavailable:'Could not read the local node status. Check Node or open the web explorer.'
+};
 const updatesAvailable = typeof api.updates === 'function';
 const updateLabels = {
   idle:'Ready to check', checking:'Checking for updates…', current:'No newer release',
@@ -18,12 +35,27 @@ let updateStatusError = false;
 let updateReading = false;
 let updateRevision = 0;
 
+function rasterMessage(error, fallback = '') {
+  const source = typeof error === 'string' ? error : error?.message;
+  if (typeof source !== 'string' || source.length > 512 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(source) ||
+    (error?.name && error.name !== 'Error')) return fallback;
+  const message = source.trim().replace(/^(?:Error:\s*)+/, '')
+    .replace(/^Error invoking remote method ['"]raster:[a-z-]+['"]:\s*/i, '')
+    .replace(/^(?:Error:\s*)+/, '').trim();
+  const system = /\b(?:ENOENT|EACCES|EPERM|EEXIST|ENOTDIR|EISDIR|EIO|ENOSPC|EMFILE|EINVAL|EBUSY|EPIPE|ECONNRESET|ECONNREFUSED|EADDRINUSE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ERR_[A-Z0-9_]+|SIGKILL|SIGTERM|TypeError|RangeError|SyntaxError|AbortError)\b/;
+  if (!message || message.length > 220 || /[\\/]|\b[A-Za-z]:[^\s]|\b(?:errno|syscall|stack)\s*[:=]/.test(message) ||
+    /^(?:Error invoking|spawn |Unhandled |Cannot read properties of )/i.test(message) || system.test(message)) return fallback;
+  return message;
+}
+window.rasterMessage = rasterMessage;
+
 function notice(message) {
   get('notice').hidden = !message;
   get('notice').textContent = message || '';
 }
 
 function paint(state) {
+  if (state.state === 'stopping' && state.height == null) state = {...state, height: current?.height ?? null};
   current = state;
   if (updatesAvailable && state.updatePhase) {
     const button = document.querySelector('[data-view="updates"]');
@@ -44,11 +76,7 @@ function paint(state) {
   ].filter(Boolean).join(' · ') : '';
   if (summary && !mining) get('status').textContent = labels[health.state];
   get('status').classList.toggle('ready',running && health?.state === 'connected');
-  get('local-summary').textContent = summary ? 'Local block #' + health.height + ' · ' + summary : 'Start your node to browse the local archive.';
-  if (!running) {
-    get('results').replaceChildren();
-    get('result-title').textContent = '';
-  }
+  paintExplorer(state.state, summary ? 'Local block #' + health.height + ' · ' + summary : 'The local node is ready.');
   if (state.diagnostics) {
     const d = state.diagnostics;
     const warning = [d.recoveredFromUncleanExit && 'Desktop closed unexpectedly. Check your latest transfer before sending again. Mining stays stopped until you restart it.',
@@ -58,7 +86,8 @@ function paint(state) {
     get('history').textContent = d.events.slice().reverse().map(e=>new Date(e.at).toLocaleString() + '   ' + e.type.replaceAll('-', ' ')).join('\n');
   }
   get('height').textContent = state.height == null ? '—' : '#' + BigInt(state.height).toLocaleString('en-US');
-  get('hint').textContent = running ? summary || 'Checking local archive…' :
+  get('hint').textContent = state.state === 'stopping' ? 'Stopping the local node and closing its database…' :
+    running ? summary || 'Checking the local node…' :
     active ? 'Waiting for the client…' : 'Start your node to synchronize with RasterChain.';
   get('start').hidden = active;
   get('mine').hidden = mining;
@@ -69,17 +98,21 @@ function paint(state) {
     'Mining starts a node and prepares about 2 GiB of data on first use. The selected GPUs will draw power and generate heat.';
   for (const button of document.querySelectorAll('.stop')) {
     button.hidden = !active || (button.closest('section').id === 'mining' && !mining);
-    button.textContent = mining ? 'Stop mining and node' : 'Stop node';
+    button.textContent = state.state === 'stopping' ? 'Stopping…' : mining ? 'Stop mining and node' : 'Stop node';
     button.disabled = busy || state.state === 'stopping';
   }
   get('peer').disabled = active || busy;
   for (const field of document.querySelectorAll('#mining input,#mining select,#detect')) field.disabled = mining || busy || field.dataset.blocked === 'true';
+  miningSummary();
+  if (priorClientState!==state.state && !get('mining').hidden) void renderSessions();
+  priorClientState=state.state;
   const text = state.logs.join('\n') || 'No events yet.';
   if (get('output').textContent !== text) {
     get('output').textContent = text;
     if (get('tail').checked) get('output').scrollTop = get('output').scrollHeight;
   }
-  notice(actionError || state.error);
+  const clientError = rasterMessage(state.error, state.error ? 'Could not complete the client action. Check the session logs.' : '');
+  notice(actionError || clientError);
 }
 
 async function refresh() {
@@ -88,10 +121,14 @@ async function refresh() {
   try {
     const state = await api.status();
     if (id === requestID) paint(state);
-  } catch (err) { notice(err.message); }
+  } catch (error) {
+    if (id !== requestID) return;
+    paintExplorer('unavailable');
+    notice(rasterMessage(error, 'Could not read the local node status. Try again.'));
+  }
 }
 
-async function act(action) {
+async function act(action, fallback = 'Could not complete the client action. Try again.') {
   if (busy) return;
   busy = true;
   ++requestID;
@@ -99,7 +136,7 @@ async function act(action) {
   notice('');
   if (current) paint(current);
   try { await action(); }
-  catch (err) { actionError = err.message; notice(actionError); }
+  catch (error) { actionError = rasterMessage(error, fallback); notice(actionError); }
   finally { busy = false; await refresh(); }
 }
 
@@ -121,7 +158,7 @@ function start(mode) {
 get('start').onclick = () => start('node');
 get('mine').onclick = () => start('mine');
 for (const b of document.querySelectorAll('.stop')) b.onclick = () => act(async()=>{
-  paint({...current,state:'stopping',height:null,error:null});
+  paint({...current,state:'stopping',error:null});
   paint(await api.stop());
 });
 function updateEligibility() {
@@ -141,9 +178,8 @@ get('detect').onclick = () => act(async()=>{
   let devices;
   try { devices = await api.devices(); }
   catch (error) {
-    const message=error.message.replace(/^Error invoking remote method 'raster:devices': (?:Error: )?/, '');
     cards.textContent = 'No device selected. Mining is off.';
-    throw new Error(message);
+    throw error;
   }
   if (!devices.length) cards.textContent = 'No NVIDIA GPUs detected.';
   for (const d of devices) {
@@ -162,14 +198,31 @@ get('detect').onclick = () => act(async()=>{
     cards.append(label);
   }
   updateEligibility();
-});
+}, 'Could not detect NVIDIA devices. Check the driver and try again.');
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = ()=>{
+  const previous=document.querySelector('[data-view][aria-current]')?.dataset.view;
+  if (previous && previous!==button.dataset.view) {
+    if(!returning) {
+      viewStack.push({view:previous,scroll:window.scrollY});
+      if(viewStack.length>24) viewStack.shift();
+    }
+    get('page-back').hidden=!viewStack.length;
+    window.scrollTo(0,0);
+    actionError='';
+    if (!current?.error) notice('');
+  }
+  const explorerWasOpen = !get('explorer').hidden;
   for (const tab of document.querySelectorAll('[data-view]')) tab.removeAttribute('aria-current');
   button.setAttribute('aria-current','page');
   for (const panel of document.querySelectorAll('main > section')) panel.hidden = panel.id !== button.dataset.view;
   window.dispatchEvent(new CustomEvent('raster-view', {detail:button.dataset.view}));
-  if (button.dataset.view === 'explorer' && !get('query').value) explore('');
+  if (button.dataset.view === 'explorer' && !explorerResult && !get('query').value) void explore('');
+  if (button.dataset.view !== 'explorer' && explorerWasOpen && explorerLoading) {
+    cancelExplorerLookup();
+    paintExplorerControls();
+  }
   if (button.dataset.view === 'logs' && get('tail').checked) get('output').scrollTop = get('output').scrollHeight;
+  if (button.dataset.view === 'mining') {miningSummary();void renderSessions();}
   if (button.dataset.view === 'settings') void changeSetting("status");
   if (button.dataset.view === 'updates') void refreshUpdates();
 };
@@ -199,8 +252,9 @@ function paintUpdates() {
     updateText('updates-checked', date.toLocaleString());
   }
 
-  get('updates-message').hidden = !updateState?.message;
-  updateText('updates-message', updateState?.message || '');
+  const message = rasterMessage(updateState?.message, updateState?.message ? 'Check the update status and try again.' : '');
+  get('updates-message').hidden = !message;
+  updateText('updates-message', message);
   updateText('updates-help', manual ? 'Download and install updates from GitHub Releases.' :
     'Installation starts only when you choose Install update.');
   get('updates-warning').hidden = !ready && !manual;
@@ -254,7 +308,7 @@ async function manageUpdates(action, fallback) {
       updateStatusError = false;
     }
   } catch (error) {
-    updateError = error?.message || fallback;
+    updateError = rasterMessage(error, fallback);
   } finally {
     updateAction = '';
     paintUpdates();
@@ -273,34 +327,230 @@ if (updatesAvailable) {
   setInterval(refreshUpdates, 2500);
 }
 
-async function explore(query) {
-  if (get('search').disabled) return;
-  get('query').value = query;
-  get('search').disabled = get('recent').disabled = true;
+function showExplorerError(message) {
+  get('explorer-error').hidden = !message;
+  updateText('explorer-error', message);
+}
+
+function cancelExplorerLookup() {
+  ++explorerRevision;
+  explorerLoading = false;
+  updateText('result-title', explorerResult?.data.title || 'Ready to search');
+  showExplorerError('');
+}
+
+function paintExplorerControls() {
+  const disabled = explorerPhase !== 'running' || explorerLoading;
+  get('explorer-more').hidden=!explorerResult?.query || explorerPhase!=='running';
+  get('explorer-more').disabled=disabled;
+  for (const id of ['query', 'search', 'recent']) get(id).disabled = disabled;
+  for (const id of ['explorer-back', 'explorer-close']) {
+    get(id).hidden = !explorerResult?.query;
+    get(id).disabled = disabled;
+  }
+  updateText('search', explorerLoading ? 'Searching…' : 'Search');
+  get('results').setAttribute('aria-busy', String(explorerLoading));
+}
+
+function paintExplorer(phase, summary = '') {
+  if (explorerPhase !== phase) {
+    explorerPhase = phase;
+    explorerResult = undefined;
+    explorerHistory.length = 0;
+    cancelExplorerLookup();
+    get('results').replaceChildren();
+    if (phase !== 'running') updateText('result-title', '');
+  }
+  const running = phase === 'running';
+  get('local-summary').hidden = !running;
+  updateText('local-summary', summary);
+  get('explorer-offline').hidden = running;
+  updateText('explorer-help', explorerHelp[phase] || '');
+  paintExplorerControls();
+}
+
+function showExplorerResult(entry) {
+  explorerResult = entry;
+  get('query').value = entry.query.split(':')[0];
+  updateText('result-title', entry.data.title);
+  showExplorerError('');
   const results = get('results');
   results.replaceChildren();
-  get('result-title').textContent = 'Reading local archive…';
-  try {
-    const result = await api.lookup(query);
-    get('result-title').textContent = result.title;
-    for (const row of result.rows) {
-      const term = document.createElement('dt');
-      const value = document.createElement('dd');
-      term.textContent = row.label;
-      if (row.query !== undefined) {
-        const link = document.createElement('button');
-        link.textContent = row.value;
-        link.onclick = () => explore(row.query);
-        value.append(link);
-      } else value.textContent = row.value;
-      results.append(term,value);
-    }
-  } catch (err) { get('result-title').textContent = err.message; }
-  finally { get('search').disabled = get('recent').disabled = false; }
+  for (const row of entry.data.rows) {
+    const term = document.createElement('dt');
+    const value = document.createElement('dd');
+    term.textContent = row.label;
+    if (row.query !== undefined) {
+      const link = document.createElement('button');
+      link.textContent = row.value;
+      link.onclick = () => explore(row.query);
+      value.append(link);
+    } else value.textContent = row.value;
+    results.append(term,value);
+  }
+  paintExplorerControls();
+  window.scrollTo({top: entry.scroll, behavior:'instant'});
 }
+
+async function explore(query) {
+  if (explorerPhase !== 'running' || explorerLoading || get('explorer').hidden) return;
+  const revision = ++explorerRevision;
+  const scroll = window.scrollY;
+  explorerLoading = true;
+  showExplorerError('');
+  if (!explorerResult) updateText('result-title', 'Reading from the local node…');
+  paintExplorerControls();
+  get('query').value = query.split(':')[0];
+  try {
+    const data = await api.lookup(query);
+    if (revision !== explorerRevision) return;
+    if (typeof data?.title !== 'string' || !Array.isArray(data.rows)) throw Error();
+    if (!query) explorerHistory.length = 0;
+    else if (explorerResult && explorerResult.query !== query) {
+      explorerHistory.push({...explorerResult, scroll});
+      if (explorerHistory.length > explorerHistoryLimit) explorerHistory.shift();
+    }
+    showExplorerResult({query, data, scroll:0});
+  } catch (error) {
+    if (revision !== explorerRevision) return;
+    if (!explorerResult) updateText('result-title', 'Ready to search');
+    showExplorerError(rasterMessage(error, 'Could not search the local node. Check Node and try again.'));
+  } finally {
+    if (revision === explorerRevision) {
+      explorerLoading = false;
+      paintExplorerControls();
+    }
+  }
+}
+
+function backExplorer() {
+  if (!explorerResult?.query || explorerLoading) return;
+  const previous = explorerHistory.pop();
+  if (previous) showExplorerResult(previous);
+  else void explore('');
+}
+
+function closeExplorerDetail() {
+  if (!explorerResult?.query || explorerLoading) return;
+  const latest = explorerHistory.find(entry => !entry.query);
+  if (latest) {
+    explorerHistory.length = 0;
+    showExplorerResult(latest);
+  } else void explore('');
+}
+
 get('search-form').onsubmit = event => { event.preventDefault(); explore(get('query').value.trim()); };
 get('recent').onclick = () => explore('');
-get('public-explorer').onclick = () => api.openExplorer().catch(err=>notice(err.message));
+get('explorer-back').onclick = backExplorer;
+get('explorer-close').onclick = closeExplorerDetail;
+window.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || get('explorer').hidden || get('explorer-back').disabled ||
+    get('explorer-back').hidden) return;
+  event.preventDefault();
+  backExplorer();
+});
+get('explorer-more').onclick=()=>{
+  if (!explorerResult?.query) return;
+  const key=explorerResult.query.split(':')[0];
+  const kind=key.length===42?'address':explorerResult.data.title==='Local transaction'?'tx':'block';
+  void openPublic(kind+'/'+key);
+};
+get('explorer-node').onclick = () => document.querySelector('[data-view="node"]').click();
+get('public-explorer').onclick = async () => {
+  showExplorerError('');
+  try { await api.openExplorer(); }
+  catch (error) {
+    if (!get('explorer').hidden) showExplorerError(rasterMessage(error, 'Could not open the web explorer. Try again.'));
+  }
+};
+
+// Only public session metadata is displayed. No claim that work earned a reward.
+let sessionRevision=0;
+let displayedSessions='';
+async function renderSessions(action='list') {
+  if (!api.sessions || get('mining').hidden) return;
+  const revision=++sessionRevision;
+  try {
+    const data=await api.sessions(action);
+    if (revision!==sessionRevision) return;
+    const signature=JSON.stringify(data);
+    if (signature===displayedSessions) return;
+    displayedSessions=signature;
+    const list=get('sessions');
+    list.replaceChildren();
+    get('clear-sessions').hidden=data.available && !data.sessions.some(row=>row.outcome!=='active');
+    get('sessions-help').textContent=data.available ?
+      'Last 50 sessions on this device. Open a payout address to see rewards in the web explorer.' :
+      'History storage unavailable. Session details may be lost when Desktop closes.';
+    if (!data.sessions.length) list.textContent='No mining sessions recorded on this device.';
+    for (const item of data.sessions) {
+      const details=document.createElement('details');
+      const summary=document.createElement('summary');
+      const title=document.createElement('strong');
+      const start=new Date(item.startedAt);
+      title.textContent=start.toLocaleString()+' · '+item.mode+' · '+item.devices+(item.devices===1?' GPU':' GPUs');
+      const outcome={active:'Session open',stopped:'Stopped',forced:'Forced stop',error:'Client error',interrupted:'Interrupted'}[item.outcome];
+      const seconds=item.endedAt ? Math.max(0,Math.floor((Date.parse(item.endedAt)-start)/1000)):null;
+      summary.append(title,outcome+(seconds===null?'':' · '+Math.floor(seconds/60)+'m '+seconds%60+'s'));
+      const address=document.createElement('code');
+      address.textContent=item.address;
+      const rewards=document.createElement('button');
+      rewards.className='history';
+      rewards.textContent='View rewards ↗';
+      rewards.onclick=()=>openPublic('address/'+item.address+'/rewards');
+      details.append(summary,address,'Sampled cutoff '+item.cutoff+' °C',rewards);
+      list.append(details);
+    }
+  } catch {
+    if (revision===sessionRevision) {
+      displayedSessions='';
+      get('sessions-help').textContent='Could not read local mining history. Reopen Mining to retry.';
+    }
+  }
+}
+async function openPublic(target){
+  try { await api.openExplorer(target); }
+  catch { notice('Could not open the web explorer. Check your default browser.'); }
+}
+get('clear-sessions').onclick=()=>renderSessions('clear');
+get('tail').onchange=()=>{if(get('tail').checked) get('output').scrollTop=get('output').scrollHeight;};
+function miningSummary(){
+  const count=document.querySelectorAll('#cards input:checked').length;
+  const valid=/^0x(?!0{40}$)[0-9a-f]{40}$/i.test(get('beneficiary').value.trim());
+  const mode=get('mode').value==='pool'?'RasterPool':'Solo';
+  const active=['starting','running','stopping'].includes(current?.state);
+  const mining=active && current.mode==='mine';
+  get('mine').disabled=busy || active || !count || !valid;
+  get('miner-state').textContent=mining ? get('status').textContent :
+    active ? 'Local node running' : current?.mode==='mine' && current.state==='error' ? 'Mining stopped' :
+    count && valid ? 'Ready to start' : 'Not running';
+  get('miner-detail').textContent=mode+' · '+count+(count===1?' GPU selected':' GPUs selected')+
+    ' · '+(get('cutoff').value || '—')+' °C cutoff';
+  if (!active && !busy && (!valid || !count)) get('mineHint').textContent=(!valid?'Enter a public payout address. ':'')+
+    (!count?'Detect and select an eligible GPU. ':'')+'Mining uses electricity and generates heat.';
+}
+get('mining').addEventListener('input',miningSummary);
+get('mining').addEventListener('change',miningSummary);
+
+function pageBack(){
+  if(!get('wallet').hidden && window.walletBack?.()) return;
+  if(!get('explorer').hidden && explorerLoading) {cancelExplorerLookup();paintExplorerControls();return;}
+  if(!get('explorer').hidden && explorerResult?.query){backExplorer();return;}
+  const prior=viewStack.pop();
+  if(!prior) return;
+  returning=true;
+  try { document.querySelector('[data-view="'+prior.view+'"]').click(); }
+  finally {returning=false;}
+  window.scrollTo(0,prior.scroll);
+}
+get('page-back').onclick=pageBack;
+window.addEventListener('keydown',event=>{
+  if(event.defaultPrevented || event.repeat || event.isComposing || event.target?.tagName==='SELECT')return;
+  if (event.key==='Escape' || (event.altKey && event.key==='ArrowLeft')){
+    event.preventDefault();pageBack();
+  }
+});
+
 get('theme').onchange = () => {
   document.documentElement.dataset.theme = get('theme').value;
   localStorage.setItem('theme',get('theme').value);
@@ -311,6 +561,7 @@ get('mode').onchange = () => localStorage.setItem('rewardMode',get('mode').value
 get('theme').value = localStorage.getItem('theme') || 'Dark';
 get('theme').onchange();
 for (const key of ['peer','beneficiary']) get(key).value = localStorage.getItem(key) || '';
+paintExplorer('checking');
 refresh();
 setInterval(refresh,2500);
 
@@ -328,9 +579,9 @@ async function changeSetting(name,value){
       result=await api.settings(name,value);
       if(name==="lock") message="Wallet locked.";
       else if(name!=="status") message="Preference saved.";
-    } catch {
+    } catch (error) {
       result=await api.settings("status");
-      message="Could not apply the change. Check your desktop session and permissions.";
+      message=rasterMessage(error,"Could not apply the change. Check your desktop session and permissions.");
     }
     for(const [key,id] of Object.entries(settingsFields)){
       const field=get("settings-"+id);

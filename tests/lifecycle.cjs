@@ -43,6 +43,7 @@ function pipeChild(directory, behavior) {
     fs.writeFileSync(marker(directory, "pipe-eof"), "EOF");
     if (behavior !== "stubborn") clearTimeout(watchdog);
   });
+  process.stdin.on("data", bytes=>fs.writeFileSync(marker(directory,"control"),bytes));
   process.stdin.resume();
   fs.writeFileSync(marker(directory, "child-ready"), "ready");
   if (behavior === "unexpected") {
@@ -62,7 +63,7 @@ function candidateFiles() {
   const read = name => archive ? asar.extractFile(archive, name).toString() :
     fs.readFileSync(path.join(source, name), "utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version, "1.0.1");
+  assert.equal(profile.version, "1.0.2");
   if (archive) assert.match(profile.coreSha256, /^[0-9a-f]{64}$/);
   profile.coreSha256 = createHash("sha256").update(dummyBinary).digest("hex");
   return {source, read, profile, bundled: Boolean(archive)};
@@ -144,6 +145,7 @@ async function launch(directory, behavior = "normal") {
       case "./transfers.cjs":
         if (!bundled) return {createTransfers: () => ({})};
         break;
+      case "./mining-history.cjs": return require(path.join(source,"mining-history.cjs"));
       case "./settings.cjs": return require(path.join(source,"settings.cjs"));
       case "./updates.cjs": return require(path.join(source,"updates.cjs"));
       case "./chain-view.cjs":
@@ -264,6 +266,7 @@ if (process.argv[2] === "--pipe-child") {
     if (!launcher.bundled) assert.ok(launcher.locks > 5);
     assert.deepEqual(eventTypes(directory), ["desktop-start", "node-start", "node-stop", "desktop-stop"]);
     assert.equal(readState(directory).dirty, false);
+    assert.deepEqual(fs.readFileSync(marker(directory,"control")),Buffer.from([1]));
   });
 
   test("renderer crash stops the child and leaves a recovery warning for the next startup", {timeout: 12000}, async t => {
@@ -313,7 +316,7 @@ if (process.argv[2] === "--pipe-child") {
     launcher.advance(300000);
     const status = await launcher.invoke("status");
     assert.equal(status.state, "error");
-    assert.match(status.error, /exited unexpectedly/);
+    assert.equal(status.error,"The local client stopped unexpectedly. Check Logs before restarting.");
     assert.ok(eventTypes(directory).includes("node-error"));
     assert.equal(launcher.children.length, 1);
     launcher.app.quit();
@@ -340,5 +343,23 @@ if (process.argv[2] === "--pipe-child") {
       if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
       await closed;
     }
+  });
+}
+if (!process.argv.includes("--pipe-child") && !process.argv.includes("--desktop-worker")) {
+  test("timed-out Stop reports recovery guidance without appending an unrelated log line",async t=>{
+    const directory=fixtureDirectory(t);
+    const launcher=await launch(directory,"stubborn");
+    const item=await start(launcher,directory);
+    item.child.stderr.emit("data","2027/01/01 18:10:10 Local RPC ready\n");
+    const stopped=launcher.invoke("stop");
+    await waitForMarker(directory,"pipe-eof");
+    launcher.advance(90000);
+    const status=await stopped;
+    assert.equal(status.state,"error");
+    assert.match(status.error,/90 seconds/);
+    assert.doesNotMatch(status.error,/RPC ready|2027|SIGKILL/);
+    assert.ok(status.logs.some(line=>line.includes("Local RPC ready")));
+    launcher.app.quit();
+    await launcher.quit;
   });
 }

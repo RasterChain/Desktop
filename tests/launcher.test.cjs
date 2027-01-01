@@ -19,7 +19,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     createRequire(require.resolve("../build/package.json"))("@electron/asar").extractFile(archive,file).toString() :
     fs.readFileSync(path.join(source,file),"utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version,"1.0.1");
+  assert.equal(profile.version,"1.0.2");
   const dummy = "inert child";
   fs.writeFileSync(path.join(root,"rasterchain-core"),dummy);
   if (archive) assert.match(profile.coreSha256,/^[0-9a-f]{64}$/);
@@ -78,6 +78,13 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.match(prompt.detail,/^RasterPool\n/);
   assert.ok(args.includes("--pool") && !args.includes("--pool=false"));
   await invoke("stop");
+  const records=await invoke("sessions","list");
+  assert.deepEqual(records.sessions.map(row=>row.mode),["RasterPool","Solo","RasterPool"]);
+  assert.ok(records.sessions.every(row=>row.outcome==="stopped"));
+  answer=0;
+  assert.equal((await invoke("sessions","clear")).sessions.length,3);
+  answer=1;
+  assert.equal((await invoke("sessions","clear")).sessions.length,0);
   web.emit("render-process-gone");
   app.emit("will-quit");
   assert.equal(quits,1);

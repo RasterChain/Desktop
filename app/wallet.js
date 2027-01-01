@@ -19,15 +19,25 @@
   let state;
   let setup = '';
   let setupExpiry;
+  let challenged = false;
   let generating = false;
+  let shielded = false;
+  let blurVersion = 0;
+  let balance;
+  let masked = false;
   let review;
+  let reviewTimer;
   let latestHash;
   let receiptLabel = '';
+  let settled = false;
   let trackReceipt = false;
   let reconcilingSend = false;
   let checkingReceipt = false;
   let operating = false;
   let polling = false;
+  let locking = false;
+  let lockUnconfirmed = false;
+  let unavailable = false;
   let surface = 0;
   let stateVersion = 0;
 
@@ -35,6 +45,7 @@
     const target = node(isError ? 'w-error' : 'w-message');
     target.hidden = !text;
     target.textContent = text;
+    if (isError && text && isVisible()) target.scrollIntoView({block:'nearest'});
   }
 
   function resetMessages() {
@@ -43,8 +54,39 @@
   }
 
   function displayError(error) {
-    message(error?.message || 'Wallet action unavailable. Try again.', true);
+    message(window.rasterMessage(error, 'Wallet action unavailable. Try again.'), true);
   }
+
+  function shieldWords(hide) {
+    shielded = hide;
+    node('w-words').hidden = hide;
+    node('w-continue').hidden = hide;
+    node('w-reveal-again').hidden = !hide;
+  }
+
+  function renderWords(result) {
+    if (typeof result !== 'string' || !/^(?:[a-z]+ ){11}[a-z]+$/.test(result)) {
+      throw Error('The wallet could not display a recovery phrase.');
+    }
+    node('w-words').replaceChildren(...result.split(' ').map(word => {
+      const item = document.createElement('li');
+      item.textContent = word;
+      return item;
+    }));
+  }
+
+  node('w-reveal-again').onclick = async () => {
+    if (setup !== 'reveal' || !shielded || !isVisible() || operating) return;
+    if (challenged) {
+      const before = blurVersion;
+      await operate('revealBackup', {}, result => {
+        if (before !== blurVersion || setup !== 'reveal') return;
+        renderWords(result);
+        shieldWords(false);
+      });
+    } else shieldWords(false);
+    if (!shielded && setup === 'reveal') node('w-continue').focus();
+  };
 
   function showSecret(group,show) {
     const toggle = node('w-' + group + '-toggle');
@@ -60,6 +102,9 @@
     toggle.onclick = () => showSecret(group,toggle.getAttribute('aria-pressed') !== 'true');
   }
   window.addEventListener('blur', () => {
+    ++blurVersion;
+    if (generating || setup === 'reveal') shieldWords(true);
+    if (challenged) node('w-words').replaceChildren();
     showSecret('confirm',false);
     showSecret('restore',false);
   });
@@ -71,21 +116,59 @@
     showSecret('confirm',false);
   }
 
+  function clearReview(discard = false) {
+    if (review && discard) void call('discardReview').catch(displayError);
+    clearInterval(reviewTimer);
+    review = undefined;
+    node('w-expires').textContent = '';
+    node('w-review').replaceChildren();
+    node('w-send-pass').value = '';
+  }
+
+  function updateExpiry() {
+    if (!review || reconcilingSend) return;
+    const seconds = Math.ceil((review.expires - Date.now()) / 1000);
+    if (seconds <= 0) {
+      clearReview(true);
+      paint();
+      message('Transfer review expired. Check the details and review again.',true);
+      node('w-prepare').querySelector('[type=submit]').focus();
+      return;
+    }
+    node('w-expires').textContent = 'Review expires in ' + Math.floor(seconds / 60) + ':' +
+      String(seconds % 60).padStart(2,'0');
+  }
+
   function clearFlow() {
     ++surface;
     clearTimeout(setupExpiry);
     setup = '';
+    challenged = false;
     for (const label of wordLabels) label.textContent = '';
-    review = undefined;
+    clearReview(!reconcilingSend);
     node('w-words').replaceChildren();
-    node('w-review').replaceChildren();
+    shieldWords(false);
     node('w-to').value = '';
     node('w-amount').value = '';
     wipeFields();
   }
 
+  function renderBalance() {
+    node('w-balance').textContent = balance === undefined ? '—' : masked ? '••••••' : balance;
+    node('w-visibility').setAttribute('aria-pressed',String(masked));
+    node('w-visibility').setAttribute('aria-label','Hide balance');
+    node('w-visibility').title = masked ? 'Show balance' : 'Hide balance';
+  }
+
+  node('w-visibility').onclick = () => {
+    if (!state?.unlocked || !isVisible()) return;
+    masked = !masked;
+    renderBalance();
+  };
+
   function clearBalance() {
-    node('w-balance').textContent = '—';
+    balance = undefined;
+    renderBalance();
     node('w-balance-height').textContent = 'Refresh to check the network balance.';
   }
 
@@ -93,6 +176,7 @@
     if (hash === latestHash) return;
     node('w-retry-pass').value = '';
     latestHash = hash;
+    settled = false;
     receiptLabel = 'Awaiting receipt';
   }
 
@@ -104,11 +188,13 @@
     const unlocked = Boolean(state?.unlocked);
     const existing = Boolean(state?.exists);
     const pending = Boolean(state?.pending) || reconcilingSend;
-    node('w-status').textContent = !state ? 'Checking wallet' : unlocked ? 'Unlocked' : existing ? 'Locked' : 'Setup required';
+    node('w-status').textContent = locking ? 'Locking…' : unavailable ? 'Unavailable' :
+      !state ? 'Checking wallet' : unlocked ? 'Unlocked' : existing ? 'Locked' : 'Setup required';
     node('w-status').classList.toggle('unlocked', unlocked);
-    node('w-boot').hidden = Boolean(state);
+    node('w-boot').hidden = Boolean(state) || unavailable || locking;
     node('w-welcome').hidden = !state || existing || Boolean(setup);
     node('w-setup').hidden = !setup;
+    node('w-setup-back').hidden = setup !== 'confirm';
     node('w-setup-title').textContent = setup === 'restore' ? 'Restore wallet' : setup === 'confirm' ? 'Confirm your backup' : 'Save your recovery phrase';
     node('w-reveal').hidden = setup !== 'reveal';
     node('w-create').hidden = setup !== 'confirm';
@@ -118,11 +204,14 @@
     node('w-add').hidden = !state?.hd;
     node('w-prepare').hidden = Boolean(review);
     node('w-send').hidden = !review;
+    node('w-send-back').hidden = !review;
+    node('w-send-cancel').hidden = !review;
     node('w-send-title').textContent = review ? 'Review transfer' : 'Send XRC';
     node('w-send-wait').hidden = !pending;
     node('w-send-wait').textContent = reconcilingSend ? 'Waiting for confirmation or submission. Check the saved hash before retrying.' :
       'Check the latest transfer before sending another.';
     node('w-pending').hidden = !latestHash;
+    node('w-status-close').hidden = !latestHash || !settled || pending || checkingReceipt;
     node('w-retry').hidden = !state?.canRetry || !state.pending || state.pending !== latestHash;
     if (node('w-retry').hidden) node('w-retry-pass').value = '';
     node('w-hash').textContent = latestHash || '';
@@ -142,6 +231,9 @@
     }
     if (unlocked) selector.value = String(state.index);
     for (const control of wallet.querySelectorAll('button, select, input')) control.disabled = operating;
+    node('w-lock').hidden = !unlocked && !lockUnconfirmed;
+    node('w-lock').disabled = locking;
+    node('w-visibility').disabled = !unlocked;
     restoreKey.disabled = operating || restoreKind.value !== 'key';
     node('w-receipt-refresh').disabled = checkingReceipt || operating;
     selector.disabled = operating || accounts.length < 2;
@@ -156,6 +248,13 @@
     const old = currentAddress();
     const next = {exists:Boolean(data?.exists), unlocked:Boolean(data?.unlocked), accounts,
       index:Number(data?.index), hd:Boolean(data?.hd), canRetry:Boolean(data?.canRetry), pending:hashPattern.test(data?.pending) ? data.pending : null};
+    if (typeof data?.exists !== 'boolean' || typeof data.unlocked !== 'boolean' ||
+        (next.unlocked && (!next.exists || !Number.isInteger(next.index) || !accounts[next.index] ||
+          (data.pending != null && !next.pending)))) throw Error('Cannot verify wallet state.');
+    if (lockUnconfirmed && next.unlocked) return;
+    lockUnconfirmed = false;
+    if (unavailable) resetMessages();
+    unavailable = false;
     const changed = old !== (next.unlocked ? accounts[next.index] : undefined);
     const lockChanged = state && state.unlocked !== next.unlocked;
     const existsChanged = state && state.exists !== next.exists;
@@ -177,15 +276,50 @@
     paint();
   }
 
+  // Lock bypasses the ordinary action queue. Discard late responses from the
+  // old session before waiting for the main process to confirm the lock.
+  async function lockWallet() {
+    if (locking) return;
+    locking = lockUnconfirmed = true;
+    ++stateVersion;
+    clearFlow();
+    clearBalance();
+    setHash(undefined);
+    trackReceipt = reconcilingSend = false;
+    state = undefined;
+    resetMessages();
+    paint();
+    try {
+      const result = await call('lock');
+      if (result?.unlocked !== false) throw Error();
+      adopt(result);
+    } catch {
+      unavailable = true;
+      message('Wallet lock not confirmed. Try Lock wallet again or quit Desktop.',true);
+    } finally {
+      locking = false;
+      paint();
+    }
+  }
+
   async function readState() {
-    if (polling || operating || !isVisible()) return;
+    if (polling || operating || locking || !isVisible()) return;
     const version = stateVersion;
     polling = true;
     try {
       const data = await call('state');
       if (version === stateVersion && !operating && isVisible()) adopt(data);
     } catch (error) {
-      if (!state && isVisible()) displayError(error);
+      if (version !== stateVersion || operating || !isVisible()) return;
+      if (state?.unlocked) await lockWallet();
+      else if (!lockUnconfirmed) {
+        abandonSetup();
+        state = undefined;
+        unavailable = true;
+        resetMessages();
+        paint();
+      }
+      if (!lockUnconfirmed && isVisible()) displayError(error);
     } finally {
       polling = false;
     }
@@ -202,7 +336,15 @@
       const result = await call(action, params);
       if (at === surface && isVisible()) complete?.(result);
     } catch (error) {
-      if (at === surface && isVisible()) displayError(error);
+      if (at === surface && isVisible()) {
+        // Only preserve a draft when the vault explicitly reports a
+        // pre-signing rejection. Uncertain submissions keep the journal gate.
+        if (action === 'send' && ['Transfer canceled.','Incorrect password or damaged wallet file.'].includes(window.rasterMessage(error))) {
+          clearReview(true);
+          trackReceipt = false;
+        }
+        displayError(error);
+      }
     } finally {
       operating = false;
       paint();
@@ -229,7 +371,8 @@
     if (!selected) return;
     await operate('balance', {}, result => {
       if (selected !== currentAddress() || result.address.toLowerCase() !== selected.toLowerCase()) return;
-      node('w-balance').textContent = String(result.balance).replace(/ XRC$/, '');
+      balance = String(result.balance).replace(/ XRC$/, '');
+      renderBalance();
       let height = result.height;
       try { height = BigInt(height).toLocaleString('en-US'); } catch {}
       node('w-balance-height').textContent = `Mainnet block #${height}`;
@@ -265,21 +408,15 @@
   }
 
   node('w-generate').onclick = async () => {
+    shieldWords(false);
     generating = true;
     try {
       await operate('generate', {}, result => {
-        if (typeof result !== 'string' || !/^(?:[a-z]+ ){11}[a-z]+$/.test(result)) {
-          throw Error('The wallet could not generate a recovery phrase.');
-        }
+        renderWords(result);
         startSetup('reveal');
-        node('w-words').replaceChildren(...result.split(' ').map(word => {
-          const item = document.createElement('li');
-          item.textContent = word;
-          return item;
-        }));
       });
     } finally { generating = false; }
-    if (setup === 'reveal') node('w-continue').focus();
+    if (setup === 'reveal') node(shielded ? 'w-reveal-again' : 'w-continue').focus();
   };
 
   function prepareImport() {
@@ -337,15 +474,45 @@
     prepareImport();
   };
 
-  node('w-setup-cancel').onclick = () => {
+  function closeSetup() {
+    if (!setup || operating || locking) return;
+    const focus = setup === 'restore' ? 'w-restore-start' : 'w-generate';
     abandonSetup();
     resetMessages();
     paint();
-    node('w-generate').focus();
-  };
+    node(focus).focus();
+  }
+
+  function walletBack() {
+    if (!isVisible()) return false;
+    // Consume Back during a submission without interrupting it or allowing
+    // another view to misrepresent it as canceled.
+    if (operating || locking || reconcilingSend) return true;
+    if (setup === 'confirm') {
+      wipeFields();
+      for (const label of wordLabels) label.textContent = '';
+      setup = 'reveal';
+      shieldWords(true);
+      resetMessages();
+      paint();
+      node('w-reveal-again').focus();
+    } else if (setup) closeSetup();
+    else if (review) {
+      clearReview(true);
+      resetMessages();
+      paint();
+      node('w-to').focus();
+    } else return false;
+    return true;
+  }
+
+  window.walletBack = walletBack;
+  node('w-setup-cancel').onclick = closeSetup;
+  node('w-setup-back').onclick = walletBack;
+  node('w-send-back').onclick = walletBack;
 
   node('w-continue').onclick = async () => {
-    if (setup !== 'reveal' || operating) return;
+    if (setup !== 'reveal' || shielded || operating) return;
     node('w-words').replaceChildren();
     await operate('challenge', {}, positions => {
       if (!Array.isArray(positions) || positions.length !== 3 ||
@@ -353,7 +520,9 @@
         throw Error('Backup confirmation unavailable. Start wallet setup again.');
       }
       wordLabels.forEach((label,i) => { label.textContent = 'Word ' + positions[i]; });
-      startSetup('confirm');
+      if (challenged) setup = 'confirm';
+      else startSetup('confirm');
+      challenged = true;
     });
     if (setup === 'confirm') wordFields[0].focus();
     else if (setup === 'reveal') {
@@ -412,10 +581,7 @@
     if (state?.unlocked) await refreshBalance();
   };
 
-  node('w-lock').onclick = () => {
-    clearFlow();
-    void operate('lock', {}, adopt);
-  };
+  node('w-lock').onclick = lockWallet;
   node('w-accounts').onchange = async event => {
     const index = Number(event.currentTarget.value);
     clearFlow();
@@ -436,6 +602,10 @@
   node('w-mine').onclick = () => {
     const selected = currentAddress();
     if (!addressPattern.test(selected)) return;
+    if (node('beneficiary').disabled) {
+      message('The payout address is locked while the client is busy or mining. Stop mining before changing it.',true);
+      return;
+    }
     node('beneficiary').value = selected;
     document.querySelector('[data-view="mining"]').click();
   };
@@ -447,12 +617,14 @@
     const amount = node('w-amount').value.trim();
     if (!addressPattern.test(to)) return message('Enter a RasterChain recipient address beginning with 0x.', true);
     if (!amountPattern.test(amount) || !/[1-9]/.test(amount)) return message('Enter a positive XRC amount with up to 18 decimal places.', true);
+    const requestedAt = Date.now();
     void operate('review', {to, amount}, result => {
       const chain = String(result?.chainId).toLowerCase();
       if (!result?.id || !addressPattern.test(result.from) || !addressPattern.test(result.to) ||
         result.from.toLowerCase() !== currentAddress()?.toLowerCase() || result.to.toLowerCase() !== to.toLowerCase() ||
         !['45780', '0xb2d4'].includes(chain)) throw Error('The transfer review could not be verified.');
-      review = result;
+      const expires = Number.isSafeInteger(result.expires) ? result.expires : requestedAt + 120000;
+      review = {...result,expires:Math.min(expires, Date.now()+120000)};
       const rows = [['From', review.from], ['Recipient', review.to], ['Amount', amountLabel(review.amount)],
         ['Maximum fee', amountLabel(review.fee)], ['Maximum total', amountLabel(review.total)],
         ['Nonce', review.nonce], ['Network', 'RasterChain Mainnet · 45780']];
@@ -465,18 +637,24 @@
         row.append(key, item);
         return row;
       }));
+      clearInterval(reviewTimer);
+      reviewTimer = setInterval(updateExpiry,1000);
+      updateExpiry();
       paint();
     }).then(() => { if (review) node('w-send-pass').focus(); });
   };
 
-  node('w-send-cancel').onclick = () => {
+  node('w-review-close').onclick = node('w-send-cancel').onclick = () => {
+    if (!review || operating || locking || reconcilingSend) return;
     clearFlow();
     resetMessages();
     paint();
+    node('w-to').focus();
   };
 
   node('w-send').onsubmit = async event => {
     event.preventDefault();
+    updateExpiry();
     if (!review || state?.pending || reconcilingSend || operating) return;
     const pass = node('w-send-pass').value;
     const {id} = review;
@@ -516,6 +694,8 @@
     if (checkingReceipt || operating || !isVisible() || !state?.unlocked || !latestHash) return;
     const hash = latestHash;
     checkingReceipt = true;
+    settled = false;
+    node('w-status-close').hidden = true;
     node('w-receipt-refresh').disabled = true;
     if (manual) {
       trackReceipt = true;
@@ -528,6 +708,7 @@
         const updated = await call('state');
         if (hash !== latestHash || !isVisible() || !state?.unlocked) return;
         adopt(updated);
+        clearBalance();
         if (state.pending) message('Check the next unresolved payment below. No transfer was sent automatically.');
         return;
       }
@@ -542,11 +723,13 @@
         receiptLabel = 'Nonce consumed · inclusion unknown. Check history.';
       } else if (receipt.status === 'confirmed' || receipt.status === 'reverted') {
         trackReceipt = false;
+        settled = true;
         ++stateVersion;
         state = {...state, pending:null, canRetry:false};
         const count = receipt.confirmations;
         receiptLabel = `${receipt.status === 'confirmed' ? 'Included' : 'Reverted'} · ${count} ${String(count) === '1' ? 'confirmation' : 'confirmations'}`;
       } else throw Error('The node did not return a receipt status.');
+      if (!trackReceipt) clearBalance();
       paint();
     } catch (error) {
       if (hash === latestHash && isVisible()) {
@@ -556,9 +739,16 @@
       }
     } finally {
       checkingReceipt = false;
-      node('w-receipt-refresh').disabled = operating;
+      paint();
     }
   }
+
+  node('w-status-close').onclick = () => {
+    if (!settled || !latestHash || state?.pending || operating || checkingReceipt || reconcilingSend) return;
+    setHash(undefined);
+    paint();
+    node(review ? 'w-send-pass' : 'w-to').focus();
+  };
 
   node('w-receipt-refresh').onclick = () => refreshReceipt(true);
   node('w-explorer').onclick = () => {

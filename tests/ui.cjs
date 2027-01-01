@@ -74,6 +74,10 @@ async function installFixture(context) {
     let accounts = [];
     let index = 0;
     let onLock, pending = null, retryConfirmed = false;
+    let delayBalance = false, finishBalance, failRead = false, finishRetry;
+    const now = Date.now;
+    let clockOffset = 0;
+    Date.now = () => now() + clockOffset;
     const calls = [];
     const settings = {tray:false,startup:false,lockMinimize:true,lockBlur:false,timeout:5,
       trayAvailable:true,startupAvailable:true};
@@ -90,6 +94,10 @@ async function installFixture(context) {
     }
     window.raster = {
       status: async () => status,
+      sessions: async action=>({available:true,sessions:action==="clear"?[]:[
+        {startedAt:"2027-01-01T13:00:00Z",endedAt:"2027-01-01T13:31:00Z",mode:"RasterPool",devices:1,cutoff:84,address:values.first,outcome:"stopped"},
+        {startedAt:"2027-01-01T12:00:00Z",endedAt:null,mode:"Solo",devices:2,cutoff:80,address:values.second,outcome:"interrupted"}
+      ]}),
       diagnostics: async () => status.diagnostics,
       settings: async (action,value) => {
         if (action==="lock") { unlocked=false; onLock(); }
@@ -124,7 +132,9 @@ async function installFixture(context) {
       wallet: async (action, input = {}) => {
         calls.push(action);
         switch (action) {
-          case "state": return state();
+          case "state":
+            if (failRead) throw Error("Wallet state unavailable.");
+            return state();
           case "generate": return values.phrase;
           case "restore": {
             const kind = document.getElementById("w-restore-kind").value;
@@ -136,6 +146,8 @@ async function installFixture(context) {
             return state();
           }
           case "challenge": return values.challenge;
+          case "revealBackup": return values.phrase;
+          case "discardReview": return true;
           case "create":
             if (exists || !Array.isArray(input.answers) || input.answers.length !== 3 ||
               Object.hasOwn(input, "phrase") || input.password !== values.password) return reject(action);
@@ -162,9 +174,12 @@ async function installFixture(context) {
             if (!unlocked || !accounts[input.index]) return reject(action);
             index = input.index;
             return state();
-          case "balance":
+          case "balance": {
             if (!unlocked) return reject(action);
-            return {address: accounts[index], balance: `${index + 1}.25 XRC`, height: "42"};
+            const result = {address: accounts[index], balance: `${index + 1}.25 XRC`, height: "42"};
+            if (delayBalance) await new Promise(resolve=>{finishBalance=resolve;});
+            return result;
+          }
           case "receipt":
             if (input.hash !== pending) return reject(action);
             if (!retryConfirmed) return {status:"pending"};
@@ -172,19 +187,33 @@ async function installFixture(context) {
             return {status:"confirmed", confirmations:"2"};
           case "retry":
             if (!pending || input.hash !== pending || input.password !== values.password) return reject(action);
+            await new Promise(resolve=>{ finishRetry=resolve; });
             retryConfirmed = true;
             return {hash:pending};
           case "review":
             if (!unlocked || input.to !== values.recipient || input.amount !== values.amount) return reject(action);
             return {id: "fixture-review", chainId: "45780", from: accounts[index], to: input.to,
-              amount: input.amount, fee: "0.00001", total: "0.12501", nonce: "3"};
+              amount: input.amount, fee: "0.00001", total: "0.12501", nonce: "3", expires:Date.now()+120000};
           default: return reject(action);
         }
       }
     };
     window.rendererFixture = {
+      async activeMiner(running){
+        status.mode=running?"mine":"node";
+        if (running) document.getElementById("beneficiary").value=values.first;
+        await window.refresh();
+      },
       calls,
       expireSetup() { expireSetup(); },
+      expireReview() { clockOffset += 121000; },
+      delayBalance() { delayBalance=true; },
+      finishBalance() { delayBalance=false; finishBalance(); },
+      finishRetry() { finishRetry(); },
+      failRead(value) {
+        failRead=value;
+        window.dispatchEvent(new CustomEvent("raster-view",{detail:"wallet"}));
+      },
       portableUpdates() {
         update = {...update, phase: "manual", message: "Download this update from GitHub Releases."};
       },
@@ -221,7 +250,7 @@ async function checkLayout(page, viewport, open = false) {
   }, open);
   assert.ok(result.overflow <= 1, "Page overflows horizontally");
   assert.deepEqual(result.overflowing, [], "Wallet controls overflow their card or viewport");
-  if (open) assert.equal(result.placement, viewport.width <= 900 ? "stacked" : "columns");
+  if (open) assert.equal(result.placement, viewport.width <= 980 ? "stacked" : "columns");
 }
 
 async function checkUpdatesLayout(page) {
@@ -232,16 +261,16 @@ async function checkUpdatesLayout(page) {
     const updates = document.querySelector('[data-view="updates"]').getBoundingClientRect();
     const settings = document.querySelector('[data-view="settings"]').getBoundingClientRect();
     const theme = document.querySelector(".theme").getBoundingClientRect();
-    const card = document.querySelector(".updates-card");
-    const bounds = card.getBoundingClientRect();
+    const panel = document.querySelector("#updates");
     const visible = element => element.getClientRects().length > 0;
-    const controls = [...card.querySelectorAll("button, label, input, dt, dd, h2, p")].filter(visible);
+    const controls = [...panel.querySelectorAll("button, label, input, dt, dd, h2, p")].filter(visible);
     const clipped = controls.filter(element => {
+      const bounds = (element.closest(".updates-card,.utility-heading,.utility-hero") || panel).getBoundingClientRect();
       const item = element.getBoundingClientRect();
       return item.left < bounds.left || item.right > bounds.right + 1 || item.right > width + 1 ||
         item.top < bounds.top || item.bottom > bounds.bottom + 1 || element.scrollWidth > element.clientWidth + 1;
     }).map(element => element.id || element.tagName);
-    const buttons = [...card.querySelectorAll("button")].filter(visible).map(element => element.getBoundingClientRect());
+    const buttons = [...panel.querySelectorAll("button")].filter(visible).map(element => element.getBoundingClientRect());
     const actionsOverlap = buttons.some((a, i) => buttons.slice(i + 1).some(b =>
       a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top));
     return {clipped, actionsOverlap, horizontalOverflow: document.documentElement.scrollWidth - width,
@@ -285,8 +314,10 @@ async function updatesSmoke(page, viewport, captures) {
   assert.equal(await page.locator('[data-view="settings"]').evaluate(element => element === document.activeElement), true);
   await page.keyboard.press("Tab");
   assert.equal(await focusIs("theme"), true);
-  await page.keyboard.press("Tab");
-  assert.equal(await focusIs("updates-auto"), true);
+  for (const id of ["page-back","updates-releases","updates-check","updates-auto"]) {
+    await page.keyboard.press("Tab");
+    assert.equal(await focusIs(id),true,"Expected keyboard focus on "+id);
+  }
   await page.keyboard.press("Space");
   await page.waitForFunction(() => !document.querySelector("#updates-auto:disabled") &&
     window.rendererFixture.calls.includes("updates:disable"));
@@ -342,6 +373,13 @@ async function walletSmoke(context, viewport, captures) {
     document.getElementById(id)?.textContent === text, {id, text}, {timeout: 5000});
   const capture = name => captures && page.screenshot({fullPage: true, animations: "disabled",
     path: path.join(captures, `wallet-${viewport.width}x${viewport.height}-${name}.png`)});
+  const captureThemes = async (name, open=false) => {
+    for (const theme of ["Light","Dark"]) {
+      await item("theme").selectOption(theme);
+      await checkLayout(page,viewport,open);
+      await capture(name+"-"+theme.toLowerCase());
+    }
+  };
   const formReview = async () => {
     await fill("w-to", fixture.recipient);
     await fill("w-amount", fixture.amount);
@@ -354,6 +392,7 @@ async function walletSmoke(context, viewport, captures) {
   await page.evaluate(() => document.fonts.ready);
   await checkLayout(page, viewport);
   await capture("onboarding");
+  await captureThemes("onboarding");
 
   const grid = page.locator("#w-restore-words input[data-secret]");
   const setKind = kind => item("w-restore-kind").selectOption(kind);
@@ -408,14 +447,15 @@ async function walletSmoke(context, viewport, captures) {
   await blankMasked(grid);
   assert.equal(await item("w-restore-toggle").getAttribute("aria-pressed"),"false");
 
-  for (const exit of ["systemLock","expireSetup","navigate"]) {
+  for (const exit of ["systemLock","expireSetup","navigate","escape"]) {
     await click("w-restore-start");
     await paste(fixture.phrase);
     await click("w-restore-toggle");
     if (exit==="navigate") {
       await page.locator('[data-view="node"]').click();
       await page.locator('[data-view="wallet"]').click();
-    } else await page.evaluate(name=>window.rendererFixture[name](),exit);
+    } else if (exit==="escape") await page.keyboard.press("Escape");
+    else await page.evaluate(name=>window.rendererFixture[name](),exit);
     await shown("w-welcome");
     await blankMasked(grid);
     assert.equal(await item("w-restore-toggle").getAttribute("aria-pressed"),"false");
@@ -447,11 +487,51 @@ async function walletSmoke(context, viewport, captures) {
 
   await click("w-generate");
   await shown("w-reveal");
+  await hidden("w-setup-back");
   assert.deepEqual(await page.locator("#w-words li").allTextContents(), fixture.phrase.split(" "));
+  await blur();
+  await hidden("w-words");
+  await hidden("w-continue");
+  await shown("w-reveal-again");
+  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+  await hidden("w-words");
+  await click("w-reveal-again");
+  await shown("w-words");
+  await page.locator('[data-view="node"]').click();
+  await page.locator('[data-view="wallet"]').click();
+  await shown("w-welcome");
+  assert.equal(await item("w-words").textContent(),"");
+  await click("w-generate");
+  await shown("w-reveal");
   await click("w-continue");
   await shown("w-create");
   assert.equal(await item("w-words").textContent(), "");
   const wordFields = page.locator("#w-confirm-words input[type=password][data-secret]");
+  await shown("w-setup-back");
+  await wordFields.first().fill("syntheticwordb");
+  await fill("w-create-pass",fixture.password);
+  await click("w-setup-back");
+  await shown("w-reveal-again");
+  await hidden("w-setup-back");
+  await hidden("w-words");
+  await blankMasked(wordFields);
+  await blankMasked(item("w-create-pass"));
+  assert.equal(await item("w-words").textContent(),"");
+  assert.equal(await page.evaluate(()=>window.rendererFixture.calls.includes("revealBackup")),false);
+  await click("w-reveal-again");
+  await shown("w-words");
+  assert.deepEqual(await page.locator("#w-words li").allTextContents(),fixture.phrase.split(" "));
+  await click("w-continue");
+  await shown("w-create");
+  await page.keyboard.press("Escape");
+  await shown("w-reveal-again");
+  await hidden("w-words");
+  assert.equal(await item("w-words").textContent(),"");
+  await click("w-setup-cancel");
+  await shown("w-welcome");
+  await click("w-generate");
+  await click("w-continue");
+  await shown("w-create");
   assert.equal(await wordFields.count(), 3);
   assert.deepEqual(await page.locator("#w-confirm-words label span").allTextContents(),
     fixture.challenge.map(position => `Word ${position}`));
@@ -496,6 +576,14 @@ async function walletSmoke(context, viewport, captures) {
   await textIs("w-address", fixture.first);
   await textIs("w-balance", "1.25");
   assert.equal(await item("w-create-pass").inputValue(), "");
+  await click("w-visibility");
+  assert.equal(await item("w-visibility").getAttribute("aria-pressed"),"true");
+  await textIs("w-balance","••••••");
+  await click("w-refresh");
+  await textIs("w-balance","••••••");
+  await click("w-visibility");
+  assert.equal(await item("w-visibility").getAttribute("aria-pressed"),"false");
+  await textIs("w-balance","1.25");
 
   await click("w-add");
   await textIs("w-address", fixture.second);
@@ -503,13 +591,51 @@ async function walletSmoke(context, viewport, captures) {
   await item("w-accounts").selectOption("0");
   await textIs("w-address", fixture.first);
   await textIs("w-balance", "1.25");
+  await page.evaluate(()=>window.rendererFixture.activeMiner(true));
   await item("w-accounts").selectOption("1");
   await textIs("w-address", fixture.second);
   await textIs("w-balance", "2.25");
+  await click("w-mine");
+  await shown("w-error");
+  assert.match(await item("w-error").textContent(),/payout address is locked/);
+  assert.equal(await item("beneficiary").inputValue(),fixture.first);
+  await page.evaluate(()=>window.rendererFixture.activeMiner(false));
+  await click("w-refresh");
+  await hidden("w-error");
   await checkLayout(page, viewport, true);
   await capture("unlocked");
+  await captureThemes("unlocked",true);
+
+  const unlock = async () => {
+    await fill("w-unlock-pass",fixture.password);
+    await submit("w-unlock");
+    await shown("w-open");
+    await textIs("w-balance","2.25");
+  };
+  await page.evaluate(()=>window.rendererFixture.delayBalance());
+  await click("w-refresh");
+  assert.equal(await item("w-refresh").isDisabled(),true);
+  assert.equal(await item("w-lock").isEnabled(),true);
+  await click("w-lock");
+  await shown("w-locked");
+  await hidden("w-open");
+  assert.equal(await item("w-visibility").isDisabled(),true);
+  await page.evaluate(()=>window.rendererFixture.finishBalance());
+  await page.waitForFunction(()=>!document.querySelector("#w-unlock-pass").disabled);
+  await textIs("w-balance","—");
+  await textIs("w-address","");
+  await unlock();
+  await page.evaluate(()=>window.rendererFixture.failRead(true));
+  await hidden("w-open");
+  await textIs("w-address","");
+  await textIs("w-balance","—");
+  await shown("w-error");
+  await page.evaluate(()=>window.rendererFixture.failRead(false));
+  await shown("w-locked");
+  await unlock();
 
   await formReview();
+  assert.match(await item("w-expires").textContent(),/Review expires in (2:00|1:5\d)/);
   const review = await page.locator("#w-review > div").evaluateAll(rows =>
     Object.fromEntries(rows.map(row => [row.querySelector("dt").textContent, row.querySelector("dd").textContent])));
   assert.deepEqual(review, {
@@ -519,10 +645,44 @@ async function walletSmoke(context, viewport, captures) {
   });
   await checkLayout(page, viewport, true);
   await capture("review");
+  await captureThemes("review",true);
+  const discarded = ()=>page.evaluate(()=>window.rendererFixture.calls.filter(name=>name==="discardReview").length);
+  for (const back of ["button","escape"]) {
+    const count=await discarded();
+    await fill("w-send-pass",fixture.password);
+    if (back==="button") await click("w-send-back");
+    else await page.keyboard.press("Escape");
+    await shown("w-prepare");
+    await blankMasked(item("w-send-pass"));
+    assert.equal(await item("w-to").inputValue(),fixture.recipient);
+    assert.equal(await item("w-amount").inputValue(),fixture.amount);
+    assert.equal(await item("w-expires").textContent(),"");
+    assert.equal(await item("w-review").textContent(),"");
+    assert.equal(await discarded(),count+1);
+    await submit("w-prepare");
+    await shown("w-send");
+  }
+  await click("w-review-close");
+  await shown("w-prepare");
+  assert.equal(await item("w-to").inputValue(),"");
+  assert.equal(await item("w-amount").inputValue(),"");
+  await formReview();
   await click("w-send-cancel");
   await shown("w-prepare");
   assert.equal(await item("w-review").textContent(), "");
   assert.equal(await item("w-to").inputValue(), "");
+
+  await formReview();
+  await fill("w-send-pass",fixture.password);
+  const beforeExpiry=await discarded();
+  await page.evaluate(()=>window.rendererFixture.expireReview());
+  await shown("w-prepare");
+  await hidden("w-send");
+  await textIs("w-error","Transfer review expired. Check the details and review again.");
+  assert.equal(await item("w-to").inputValue(),fixture.recipient);
+  assert.equal(await item("w-amount").inputValue(),fixture.amount);
+  assert.equal(await item("w-send-pass").inputValue(),"");
+  assert.equal(await discarded(),beforeExpiry+1);
 
   await formReview();
   await fill("w-send-pass", fixture.password);
@@ -534,6 +694,7 @@ async function walletSmoke(context, viewport, captures) {
   assert.equal(await item("w-address").textContent(), "");
   await checkLayout(page, viewport);
   await capture("locked");
+  await captureThemes("locked");
 
   await page.evaluate(() => window.rendererFixture.recover());
   await fill("w-unlock-pass", fixture.password);
@@ -541,14 +702,28 @@ async function walletSmoke(context, viewport, captures) {
   await shown("w-open");
   await textIs("w-address", fixture.second);
   await shown("w-retry");
+  await captureThemes("pending",true);
+  await hidden("w-status-close");
+  await item("w-status-close").evaluate(button=>button.click());
+  await shown("w-pending");
   assert.equal(await page.locator("#w-prepare button[type=submit]").isDisabled(),true);
   await fill("w-retry-pass",fixture.password);
   await submit("w-retry");
+  await page.waitForFunction(()=>window.rendererFixture.calls.includes("retry"));
+  await page.keyboard.press("Escape");
+  await shown("w-pending");
+  await hidden("w-status-close");
+  assert.equal(await item("w-receipt-refresh").isDisabled(),true);
+  await page.evaluate(()=>window.rendererFixture.finishRetry());
   await click("w-receipt-refresh");
   await hidden("w-retry");
   await textIs("w-receipt","Included · 2 confirmations");
+  await textIs("w-balance","—");
   assert.equal(await item("w-retry-pass").inputValue(),"");
   assert.equal(await page.locator("#w-prepare button[type=submit]").isEnabled(),true);
+  await click("w-status-close");
+  await hidden("w-pending");
+  assert.equal(await item("w-hash").textContent(),"");
   await click("w-lock");
   await shown("w-locked");
   assert.equal(await item("w-unlock-pass").inputValue(), "");
@@ -578,10 +753,23 @@ async function walletSmoke(context, viewport, captures) {
   await checkLayout(page, viewport);
   await capture("explorer");
   await tab("logs");
-  await page.locator("summary").click();
+  if (await item("history").isHidden()) await page.locator("#logs summary").click();
+  await shown("history");
   assert.match(await item("history").textContent(),/unclean exit/);
   await tab("mining");
   await shown("detect");
+  const [modeWidth,cutoffWidth]=await Promise.all(["mode","cutoff"].map(id=>item(id).evaluate(e=>e.clientWidth)));
+  assert.ok(modeWidth>110 && Math.abs(modeWidth-cutoffWidth)<=2,"Reward mode is readable and aligned with the cutoff");
+  await page.locator("#sessions summary").first().waitFor();
+  assert.equal(await page.locator("#sessions details").count(),2);
+  await page.locator("#sessions summary").first().click();
+  assert.equal(await page.locator("#sessions code").first().textContent(),fixture.first);
+  await capture("sessions");
+  await click("clear-sessions");
+  await textIs("sessions","No mining sessions recorded on this device.");
+  await click("page-back");
+  assert.equal(await page.locator('[data-view="logs"]').getAttribute("aria-current"),"page");
+  await tab("mining");
   assert.equal(await item("mode").inputValue(),"pool");
   await item("mode").selectOption("solo");
   const previousCalls = await page.evaluate(() => window.rendererFixture.calls);
@@ -593,20 +781,20 @@ async function walletSmoke(context, viewport, captures) {
   await updatesSmoke(page, viewport, captures);
   const calls = previousCalls.concat(await page.evaluate(() => window.rendererFixture.calls));
   assert.equal(calls.includes("send"), false);
-  assert.deepEqual(calls.filter(action => ["challenge", "create", "wrong-challenge"].includes(action)),
-    ["challenge", "create", "wrong-challenge", "create"]);
+  assert.deepEqual(calls.filter(action => ["challenge", "revealBackup", "create", "wrong-challenge"].includes(action)),
+    ["challenge", "revealBackup", "challenge", "challenge", "create", "wrong-challenge", "create"]);
   assert.equal(calls.filter(action=>action==="retry").length,1);
   assert.deepEqual(calls.filter(action => action.startsWith("forbidden:")), []);
   assert.deepEqual(runtimeErrors, []);
   assert.deepEqual(blocked, []);
 }
 
-test("Desktop wallet and Updates renderer use inert IPC and fit minimum and standard windows", async t => {
+test("Desktop wallet, Settings and Updates use inert IPC at minimum, standard and wide sizes", async t => {
   const captures = await captureDirectory();
   const browser = await chromium.launch({headless: true, executablePath: "/usr/bin/chromium",
     args: ["--disable-gpu", "--disable-background-networking"]});
   t.after(() => browser.close());
-  for (const viewport of [{width: 880, height: 620}, {width: 1200, height: 820}]) {
+  for (const viewport of [{width: 880, height: 620}, {width: 1200, height: 820}, {width: 2560, height: 1336}]) {
     await t.test(`${viewport.width}×${viewport.height}`, async config => {
       const context = await browser.newContext({viewport, serviceWorkers: "block"});
       config.after(() => context.close());

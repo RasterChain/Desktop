@@ -29,7 +29,7 @@ TARGETS = {
         15_701_282,
     ),
 }
-APP_FILES = ("app.js", "index.html", "manrope.woff2", "mark.svg", "preload.cjs", "style.css", "wallet.js")
+APP_FILES = ("app.js", "index.html", "manrope.woff2", "mark.svg", "preload.cjs", "style.css", "wallet-logo.svg", "wallet.js", "waves.svg")
 LICENSES = ("COPYING", "COPYING.LESSER", "Core-Geth-NOTICE.txt", "Ethash-LICENSE.txt", "Manrope-OFL.txt")
 
 
