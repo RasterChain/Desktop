@@ -234,8 +234,30 @@
         <p id="updates-error" role="alert" hidden></p>
         <button id="updates-install" class="primary utility-install" type="button" aria-describedby="updates-warning" hidden>Install update</button>
       </article>
+      <article class="utility-card cli-card" id="cli-updates" aria-labelledby="cli-title" hidden>
+        <div class="head utility-card-head">
+          <i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM7 9l3 3-3 3m6 0h4"/></svg></i>
+          <h2 id="cli-title">Node and miner CLI</h2>
+          <button class="utility-header-control" id="cli-check" type="button" disabled>Check for CLI updates</button>
+        </div>
+        <p id="cli-status" role="status">Loading CLI update status…</p>
+        <div class="utility-options">
+          <div class="utility-option"><span>Managed version</span><strong id="cli-current">—</strong></div>
+          <label class="utility-option">
+            <span>Check for CLI updates automatically</span>
+            <span class="utility-toggle">
+              <input id="cli-auto" type="checkbox" aria-describedby="cli-help" checked disabled>
+              <span class="utility-toggle-state" aria-hidden="true"></span>
+            </span>
+          </label>
+          <div class="utility-option"><span>Last checked</span><time id="cli-checked">Never</time></div>
+        </div>
+        <p id="cli-help">Desktop manages its own CLI copy. Updates take effect the next time you start the node or miner. Running sessions continue uninterrupted.</p>
+        <p id="cli-message" hidden></p>
+        <button type="button" class="wallet-quiet" id="cli-restore" hidden>Use bundled CLI</button>
+        <p id="cli-error" role="alert" hidden></p>
+      </article>
     </section>
-
     <section id="settings" aria-labelledby="settings-title" hidden>
       <div class="heading utility-heading"><h1 id="settings-title">Settings</h1></div>
       <div class="vault utility-hero">

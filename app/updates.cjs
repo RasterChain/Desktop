@@ -25,7 +25,7 @@ function newer(version, current) {
 function download(url, {signal}) {
   return new Promise((resolve,reject)=>{
     const request = https.get(url, {signal, agent:publicAgent(),
-      headers:{"User-Agent":"RasterChain-Desktop","Accept":url===feed?"application/vnd.github+json":"application/octet-stream"}},
+      headers:{"User-Agent":"RasterChain-Desktop","Accept":url.startsWith("https://api.github.com/")?"application/vnd.github+json":"application/octet-stream"}},
     response=>resolve({status:response.statusCode,body:response,headers:{get:key=>response.headers[key]}}));
     request.on("error",reject);
   });
@@ -37,19 +37,9 @@ async function digestFile(file) {
   return hash.digest("hex");
 }
 
-function createUpdates({dir,current,kind,fetch=download,install,releases}) {
-  requireValid(stable.test(current));
-  const folder=path.join(dir,"updates");
-  const prefs=path.join(dir,"update-checks.json");
-  let enabled=true;
-  try { enabled=JSON.parse(fs.readFileSync(prefs,"utf8")).enabled===true; }
-  catch (e) { if (e.code!=="ENOENT") enabled=false; }
-  let state={phase:"idle",current,enabled}, busy=false, closed=false, timer, candidate, controller;
-  const snapshot=()=>({...state});
-  const publish=(phase,message="")=>{state={...state,phase,message};};
-
-  async function read(url,limit,asset,handle) {
-    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(handle?240000:20000)]);
+function makeReader(fetch,signalForRequest) {
+  return async function read(url,limit,asset,handle,raw=false) {
+    const signal=AbortSignal.any([signalForRequest(),AbortSignal.timeout(handle||raw?240000:20000)]);
     let response;
     for (let attempt=0;attempt<3;attempt++) {
       response=await fetch(url,{redirect:"manual",signal});
@@ -73,8 +63,22 @@ function createUpdates({dir,current,kind,fetch=download,install,releases}) {
       else chunks.push(chunk);
     }
     if (asset) requireValid(count===asset.size && "sha256:"+hash.digest("hex")===asset.digest);
-    if (!handle) return Buffer.concat(chunks).toString("utf8");
-  }
+    if (!handle) return raw?Buffer.concat(chunks):Buffer.concat(chunks).toString("utf8");
+  };
+}
+
+function createUpdates({dir,current,kind,fetch=download,install,releases}) {
+  requireValid(stable.test(current));
+  const folder=path.join(dir,"updates");
+  const prefs=path.join(dir,"update-checks.json");
+  let enabled=true;
+  try { enabled=JSON.parse(fs.readFileSync(prefs,"utf8")).enabled===true; }
+  catch (e) { if (e.code!=="ENOENT") enabled=false; }
+  let state={phase:"idle",current,enabled}, busy=false, closed=false, timer, candidate, controller;
+  const snapshot=()=>({...state});
+  const publish=(phase,message="")=>{state={...state,phase,message};};
+
+  const read=makeReader(fetch,()=>controller.signal);
 
   async function prune(keep) {
     let entries;
@@ -199,4 +203,4 @@ function createUpdates({dir,current,kind,fetch=download,install,releases}) {
   return {action,start,close};
 }
 
-module.exports={createUpdates,releasesURL};
+module.exports={createUpdates,releasesURL,download,makeReader,newer,stable};

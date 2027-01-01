@@ -63,7 +63,7 @@ function candidateFiles() {
   const read = name => archive ? asar.extractFile(archive, name).toString() :
     fs.readFileSync(path.join(source, name), "utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version, "1.0.3");
+  assert.equal(profile.version, "1.0.4");
   if (archive) assert.match(profile.coreSha256, /^[0-9a-f]{64}$/);
   profile.coreSha256 = createHash("sha256").update(dummyBinary).digest("hex");
   return {source, read, profile, bundled: Boolean(archive)};
@@ -147,6 +147,7 @@ async function launch(directory, behavior = "normal") {
         break;
       case "./mining-history.cjs": return require(path.join(source,"mining-history.cjs"));
       case "./settings.cjs": return require(path.join(source,"settings.cjs"));
+      case "./cli-updates.cjs": return require(path.join(source,"cli-updates.cjs"));
       case "./updates.cjs": return require(path.join(source,"updates.cjs"));
       case "./chain-view.cjs":
         if (!bundled) return {createChainView: boundary("chain RPC")};

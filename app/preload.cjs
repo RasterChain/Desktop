@@ -91,6 +91,8 @@ Choose whether to start Desktop at login.
 Startup requires an installed copy of RasterChain Desktop.
 Windows did not apply the change. Check Startup apps in Windows Settings.
 An existing startup entry was left unchanged. Check your desktop session settings.`),
+  cliUpdate: messages(`Wait for the current check to finish.
+Stop the current client first.`),
   updates: messages(`Update verification failed.
 Wait for the current check to finish.`)
 };
@@ -103,6 +105,7 @@ const fallback = {
   lookup: "Local node request failed. Check Node and try again.",
   devices: "NVIDIA inventory failed. Check the driver and retry.",
   settings: "Could not apply Desktop settings.",
+  cliUpdate:"Could not manage the CLI. Check the system keyring and try again.",
   updates: "Could not complete the update request.",
   explorer: "Could not open the explorer."
 };
@@ -145,6 +148,7 @@ contextBridge.exposeInMainWorld("raster", Object.freeze({
   devices: () => invoke("devices"),
   lookup: query => invoke("lookup", query),
   settings: (action,value) => invoke("settings",{action,value}),
+  cliUpdate: action => invoke("cliUpdate",action),
   updates: action => invoke("updates", action),
   sessions: action => invoke("sessions",action),
   openExplorer: target => target ? invoke("explorer",target) : invoke("explorer")

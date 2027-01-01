@@ -611,3 +611,120 @@ if(typeof api.settings==="function"){
   }
   get("settings-lock").onclick=()=>changeSetting("lock");
 }
+
+(() => {
+  'use strict';
+
+  const get = id => document.getElementById(id);
+  const api = window.raster;
+  const card = get('cli-updates');
+  const page = get('updates');
+  if (!card || !page || typeof api?.cliUpdate !== 'function') return;
+
+  const labels = {
+    idle: 'Ready to check',
+    checking: 'Checking for CLI updates…',
+    current: 'Managed CLI is up to date',
+    downloading: 'Downloading the CLI update…',
+    ready: 'Ready for the next node or miner start',
+    error: 'CLI update could not finish',
+    incompatible: 'No compatible CLI update'
+  };
+  const statusFallback = 'Could not read the CLI update status. Try checking again.';
+  let state;
+  let action = '';
+  let actionError = '';
+  let statusError = false;
+  let reading = false;
+  let revision = 0;
+
+  function setText(id, value) {
+    const element = get(id);
+    if (element.textContent !== value) element.textContent = value;
+  }
+
+  function feedback(id, value) {
+    get(id).hidden = !value;
+    setText(id, value);
+  }
+
+  function safeMessage(error, fallback) {
+    return window.rasterMessage?.(error, fallback) || fallback;
+  }
+
+  function paint() {
+    const phase = action === 'check' ? 'checking' : state?.phase;
+    const label = labels[phase] || (statusError ? 'CLI update status unavailable' : 'Loading CLI update status…');
+    const showVersion = (phase === 'ready' || phase === 'downloading') && state?.version;
+    setText('cli-status', showVersion ? `${label} · ${state.version}` : label);
+    setText('cli-current', state?.current || '—');
+
+    const checked = get('cli-checked');
+    const date = new Date(state?.checkedAt || NaN);
+    if (Number.isNaN(date.getTime())) {
+      checked.removeAttribute('datetime');
+      setText('cli-checked', 'Never');
+    } else {
+      checked.dateTime = date.toISOString();
+      setText('cli-checked', date.toLocaleString());
+    }
+
+    const message = state?.message ? safeMessage(state.message, 'Check the CLI update status and try again.') : '';
+    feedback('cli-message', message);
+    feedback('cli-error', actionError || (statusError ? statusFallback : ''));
+    const busy = Boolean(action) || phase === 'checking' || phase === 'downloading';
+    get('cli-check').disabled = busy;
+    get("cli-restore").hidden=!state?.canRestore;
+    get("cli-restore").disabled=busy;
+    const auto = get('cli-auto');
+    auto.checked = action === 'enable' || (action !== 'disable' && (state?.enabled ?? true));
+    auto.disabled = busy || !state;
+  }
+
+  async function refresh() {
+    if (page.hidden || document.hidden || reading || action) return;
+    const requested = revision;
+    reading = true;
+    try {
+      const current = await api.cliUpdate('status');
+      if (requested !== revision) return;
+      state = current;
+      statusError = false;
+    } catch {
+      if (requested === revision) statusError = true;
+    } finally {
+      reading = false;
+      if (requested === revision) paint();
+    }
+  }
+
+  async function apply(change, fallback) {
+    if (action) return;
+    ++revision;
+    action = change;
+    actionError = '';
+    paint();
+    try {
+      state = await api.cliUpdate(change);
+      statusError = false;
+    } catch (error) {
+      actionError = safeMessage(error, fallback);
+    } finally {
+      action = '';
+      paint();
+    }
+  }
+
+  get('cli-restore').onclick=()=>apply('restore','Could not switch to the bundled CLI.');
+  card.hidden = false;
+  paint();
+  get('cli-check').onclick = () => apply('check', 'Could not check for CLI updates.');
+  get('cli-auto').onchange = event => apply(event.currentTarget.checked ? 'enable' : 'disable',
+    'Could not save the automatic CLI update setting.');
+  window.addEventListener('raster-view', event => {
+    if (event.detail === 'updates') void refresh();
+  });
+  document.addEventListener('visibilitychange', refresh);
+  setInterval(refresh, 2500);
+  void refresh();
+})();

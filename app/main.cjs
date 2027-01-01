@@ -1,6 +1,6 @@
 "use strict";
 
-const {app, Tray, BrowserWindow, Menu, session, ipcMain, shell, dialog, clipboard, powerMonitor} = require("electron");
+const {app, safeStorage, Tray, BrowserWindow, Menu, session, ipcMain, shell, dialog, clipboard, powerMonitor} = require("electron");
 const {openDiagnostics} = require("./diagnostics.cjs");
 let historyStore, diagnostics, interrupted = false, confirming = false;
 const {createSettings} = require("./settings.cjs");
@@ -28,6 +28,8 @@ const {protocol} = require("electron");
 protocol.registerSchemesAsPrivileged([{scheme:"rasterapp", privileges:{standard:true, secure:true}}]);
 const profile = require("./package.json");
 const windows = process.platform === "win32";
+const {createCliUpdates}=require("./cli-updates.cjs");
+let cliUpdates;
 const core = path.join(process.resourcesPath, "rasterchain-core" + (windows ? ".exe" : ""));
 const peer = "enode://a6a01db97d095bc84a950cec56e0dd42d634c35826eb597e2762c8549a4a583c6dd4cfe181ff8ab6efa4a1aa7febf43be659ab903eeb6c2b236bdd727fc426bb@15.235.162.235:30303?discport=0";
 const rpcPort = 18545;
@@ -139,8 +141,8 @@ function argumentsFor(options, dir) {
 }
 
 // The packager pins the exact platform executable in the application manifest.
-function verifyCore() {
-  if (!/^[0-9a-f]{64}$/.test(profile.coreSha256) || !fs.lstatSync(core).isFile()) throw new Error();
+function verifyCore(core,expectedHash) {
+  if (!/^[0-9a-f]{64}$/.test(expectedHash) || !fs.lstatSync(core).isFile()) throw new Error();
   const hash = createHash("sha256");
   const buf = Buffer.allocUnsafe(1024 * 1024);
   const file = fs.openSync(core, "r");
@@ -150,7 +152,7 @@ function verifyCore() {
   } finally {
     fs.closeSync(file);
   }
-  if (hash.digest("hex") !== profile.coreSha256) throw new Error();
+  if (hash.digest("hex") !== expectedHash) throw new Error();
 }
 
 function logLine(run, line) {
@@ -192,16 +194,18 @@ async function start(options) {
   Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
   let proc;
   try {
-    verifyCore();
+    // Select once after approval. A later update never retargets this child.
+    const selected=cliUpdates.select();
+    verifyCore(selected.file,selected.sha256);
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
     if (!fs.lstatSync(dir).isDirectory()) throw new Error();
-    proc = spawn(core, args, {env: childEnv, cwd: process.resourcesPath, shell: false, windowsHide: true,
+    proc = spawn(selected.file, args, {env: childEnv, cwd: process.resourcesPath, shell: false, windowsHide: true,
       stdio: ["pipe", "ignore", "pipe"]});
   } catch {
     status.state = "error";
     status.reportMining = false;
     diagnostics.record(kind + "-error");
-    status.error = "Could not verify or start the bundled client. Check the extracted files and data directory.";
+    status.error = "Could not verify or start the client. Check Updates, the system keyring and data directory.";
     return status;
   }
   if (kind === "miner") historyStore.start(options);
@@ -418,7 +422,10 @@ function show() {
       } finally { installing=false; }
     }
   });
-  if (app.isPackaged) updates.start();
+  cliUpdates=createCliUpdates({dir:app.getPath("userData"),platform:process.platform,storage:safeStorage,
+    bundled:{file:core,version:profile.coreVersion,sha256:profile.coreSha256}});
+  if (app.isPackaged) { updates.start(); cliUpdates.start(); }
+  app.on("before-quit",cliUpdates.close);
   app.on("before-quit",updates.close);
   powerMonitor.on("lock-screen", lockWallet);
   powerMonitor.on("suspend", lockWallet);
@@ -440,6 +447,19 @@ function show() {
     settings: request=>settings.action(request?.action,request?.value),
     activity: ()=>{ if(win.isFocused()) wallet.activity?.(); },
     updates: action => updates.action(action),
+    cliUpdate: async action=>{
+      if (action!=="restore") return cliUpdates.action(action);
+      if (active || confirming || installing) throw Error("Stop the current client first.");
+      if (["checking","downloading"].includes((await cliUpdates.action("status")).phase)) throw Error("Wait for the current check to finish.");
+      if (active || confirming || installing || quitting) throw Error("Stop the current client first.");
+      const result=await dialog.showMessageBox(win,{type:"question",title:"Restore bundled CLI",
+        message:"Switch to the bundled CLI v"+profile.coreVersion+"?",
+        detail:"This disables automatic CLI checks. The next start will use the original client. Your wallet and chain data stay in place.",
+        buttons:["Cancel","Use bundled CLI"],defaultId:0,cancelId:0,noLink:true});
+      if(result.response!==1 || active || quitting || installing || confirming) return cliUpdates.action("status");
+      verifyCore(core,profile.coreSha256);
+      return cliUpdates.restore();
+    },
     wallet: async request => {
       walletCalls++;
       try { return await wallet.invoke(request.action, request.input); }

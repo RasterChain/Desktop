@@ -19,7 +19,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     createRequire(require.resolve("../build/package.json"))("@electron/asar").extractFile(archive,file).toString() :
     fs.readFileSync(path.join(source,file),"utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version,"1.0.3");
+  assert.equal(profile.version,"1.0.4");
   const dummy = "inert child";
   fs.writeFileSync(path.join(root,"rasterchain-core"),dummy);
   if (archive) assert.match(profile.coreSha256,/^[0-9a-f]{64}$/);

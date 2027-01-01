@@ -11,18 +11,18 @@ Manage XRC, run an archive node and explore RasterChain Mainnet from one app for
 | Explorer | Look up blocks, included transactions and addresses on your own node. |
 | Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
 
-Desktop v1.0.3 connects to Mainnet 45780 and includes the [RasterChain v1.0.4 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
+Desktop v1.0.4 connects to Mainnet 45780 and includes the [RasterChain v1.0.5 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
 
 > **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
 
 ## Install
 
-**Windows** — Download `RasterChain-Desktop-Setup-1.0.3-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+**Windows** — Download `RasterChain-Desktop-Setup-1.0.4-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
 
-**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.3_amd64.deb`, then open a terminal in the download folder and run the following command.
+**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.4_amd64.deb`, then open a terminal in the download folder and run the following command.
 
 ```sh
-sudo apt install ./rasterchain-desktop_1.0.3_amd64.deb
+sudo apt install ./rasterchain-desktop_1.0.4_amd64.deb
 ```
 
 Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
@@ -42,6 +42,14 @@ For a newer stable immutable release, Desktop downloads the matching installer a
 Portable installations and releases without GitHub immutability use the official Releases page for manual installation.
 
 If you previously installed a higher-numbered preview, quit Desktop, preserve the entire profile and confirm that you have an offline backup. Install this release manually. Debian may identify it as a downgrade. Never delete your profile to change versions.
+
+### Automatic node and miner updates
+
+Desktop also checks [CLI releases](https://github.com/RasterChain/RasterChain/releases) independently after 30 seconds and every six hours. Change this under **Updates → Node and miner CLI**. A previous Desktop auto-check opt-out is honored until you set a separate CLI preference.
+
+Desktop accepts newer stable immutable releases with matching GitHub digests, SHA256SUMS and a compatible RasterChain-desktop-v1.json asset. A secure OS keyring is required for saved update records. Desktop keeps its original bundled client. If the check fails, the existing client stays selected. A damaged managed copy will not run. Stop the node or miner and choose **Use bundled CLI** for confirmed recovery.
+
+A verified update applies the next time you explicitly start the node or miner. Running sessions continue on their current client. No mining or reporting starts automatically. Separate command-line installations are unaffected.
 
 ## Wallet and recovery
 
