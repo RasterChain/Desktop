@@ -13,18 +13,18 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 BUILD = Path(__file__).resolve().parent
 ROOT = BUILD.parent
 ELECTRON = "45.8.3"
-CORE_VERSION = "1.0.4"
+CORE_VERSION = "1.0.5"
 BUDGET = 60_000_000
 TARGETS = {
     "linux": (
         "RasterChain", "linux-x64",
-        "8deac2773a4eb7b89f50d006fcba30b0561925d0f6704f0605f4c2bbba7e6cc0",
+        "d50b513e7de7ba6b0dd7f67f18f5dc311b32c3305e5e40dd2d6941c7792f88eb",
         "274b637d90afc70e027efac2423161769b4ccc953c3af248d0287af6e6fe5d4c",
         15_235_112,
     ),
     "windows": (
         "RasterChain.exe", "win32-x64",
-        "a842ce3e31f384fe4f3dc869640fdf7a703b3a627dc320891fa332c516d81df1",
+        "efdb39bf5995000a7b8cae4ccfa243e5f6dffa05a1dacd9e1a45f25441c2e942",
         "ecd177071a451c969516cc945187ea1c9dcd5c95804c852081e8d36a994c7600",
         15_701_282,
     ),
@@ -81,6 +81,7 @@ def build(platform, binary, runtime, output):
             copyfile(ROOT / "app" / name, source / name)
         metadata = json.loads((ROOT / "app/package.json").read_bytes())
         require(metadata.get("main") == "main.cjs", "unexpected app entry point")
+        require(metadata.get("coreVersion") == CORE_VERSION, "wrong bundled core version")
         metadata["coreSha256"] = core_sha
         (source / "package.json").write_text(json.dumps(metadata) + "\n", encoding="utf-8")
         subprocess.run(["node", str(BUILD / "bundle.mjs"), str(stage), platform, str(source)], check=True)

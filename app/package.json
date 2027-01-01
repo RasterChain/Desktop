@@ -3,9 +3,9 @@
   "productName": "RasterChain",
   "userModelId": "org.rasterchain.mainnet",
   "description": "RasterChain wallet, node and GPU miner",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "dependencies": {"ethers": "6.16.0"},
   "devDependencies": {"esbuild": "0.25.12"},
-  "main": "main.cjs",
+  "coreVersion": "1.0.5", "main": "main.cjs",
   "private": true
 }
