@@ -1,1 +1,88 @@
-# Desktop
+# RasterChain Desktop
+
+Manage XRC, run an archive node and explore RasterChain Mainnet from one app for Windows and Linux x64. NVIDIA GPU mining is optional and starts only when you confirm it.
+
+[Downloads](https://github.com/RasterChain/Desktop/releases) · [Website](https://rasterchain.org) · [Explorer](https://explorer.rasterchain.org) · [Build from source](BUILD.md)
+
+| Feature | What you can do |
+| --- | --- |
+| Wallet | Create or restore a local wallet, switch accounts and review XRC transfers before signing. |
+| Node | Connect to the official archive or choose a direct peer. Follow local height and synchronization progress. |
+| Explorer | Look up blocks, included transactions and addresses on your own node. |
+| Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
+
+Desktop v1.0.0 connects to Mainnet 45780 and includes the [RasterChain v1.0.2 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers.
+
+> **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
+
+## Install
+
+**Windows** — Download `RasterChain-Desktop-Setup-1.0.0-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+
+**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.0_amd64.deb`, then open a terminal in the download folder and run the following command.
+
+```sh
+sudo apt install ./rasterchain-desktop_1.0.0_amd64.deb
+```
+
+Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
+
+## Settings and locking
+
+Lock the wallet from the balance card, Settings or the tray menu. Automatic locking defaults to five minutes. Choose 1, 2, 5, 10 or 15 minutes and optional lock on focus loss. Screen lock, suspend and hiding to the tray lock the wallet. Confirmation and import fields are masked by default. Select 12 words, 24 words or private key for recovery.
+
+Background mode and launch at sign-in are off by default. A running node or miner continues in the tray until stopped. Use **Quit and stop client** to shut down. Startup never starts mining. Disable launch at sign-in before uninstalling. Portable versions do not register login startup.
+
+## Updates
+
+Installed versions check the official RasterChain/Desktop GitHub Releases feed 15 seconds after startup and every six hours while open. Turn off automatic checks or use **Check now** under Updates. GitHub receives the update requests. No wallet details are included.
+
+For a newer stable immutable release, Desktop downloads the matching installer and verifies the GitHub asset digests and SHA256SUMS. Select **Install update** and approve closing the app to lock the wallet, stop the client and open the installer. Finish the installation and reopen Desktop. Mining stays off. Keep your regular wallet backups.
+
+Portable installations and releases without GitHub immutability use the official Releases page for manual installation.
+
+If you previously installed a higher-numbered preview, quit Desktop, preserve the entire profile and confirm that you have an offline backup. Install this release manually. Debian may identify it as a downgrade. Never delete your profile to change versions.
+
+## Wallet and recovery
+
+- Create a wallet and write the words down privately in order. Enter the three randomly requested words in the numbered boxes and set a local password of 12–128 characters. The password alone cannot restore the wallet.
+- Restore accepts 12 or 24 English BIP-39 words without an extra passphrase, or one hexadecimal private key. A phrase derives accounts at `m/44'/60'/0'/0/i`. Add accounts in sequence to recover additional addresses. Compare the displayed address before using it. A single key restores one account only.
+- Choose an account to copy its receiving address. Wallet reads and signed submissions use https://rpc.rasterchain.org/ independently of the local node. The service sees queried addresses and signed payments. History links share the selected public address or transaction hash with the web explorer.
+- For a plain XRC transfer, review the network, sender, recipient, amount, nonce, maximum fee and maximum total. Enter the local password and verify the native confirmation before signing. Token, NFT and contract calls are outside this version.
+- After an interruption, unlock the original profile and check the unresolved transfer. If several payments were affected by a chain reorganization, check each in nonce order. If no receipt appears, **Review resubmission** can resend the identical transaction after another password and confirmation. Never assume that a missing receipt means failure. Confirmations can reverse. A consumed nonce alone cannot identify the included payment.
+- Lock when finished. By default the app locks on minimize, suspend, screen lock and after five minutes of inactivity.
+
+The profile is normally under `%APPDATA%/RasterChain` on Windows and `~/.config/RasterChain` on Linux. Close Desktop before copying it. Preserve the entire `wallet-45780` folder together. It contains encrypted key material and readable account metadata and a recovery history of up to 256 transfers per account. A phrase restores accounts but cannot recover the local pending record. If the profile is damaged, keep the original, restore in a separate clean profile and check history before sending. Never share the folder or recovery material.
+
+## Run your first node
+
+1. Open **Node**. Leave the peer field blank to use the RasterChain Official Archive Node, or paste a RasterChain enode address.
+2. Choose **Start node**. The local height appears when the embedded client responds. It may take time to catch up.
+3. Check peer count and the estimated sync target. Zero peers means disconnected. A recent head alone cannot establish network consensus. Open **Explorer** to search local blocks, included transactions and addresses. **Logs** keeps the current session in memory and saves up to 64 lifecycle events across restarts.
+
+The app uses a dedicated data folder and local RPC on port 18545. You can stop a running node from the Node tab. Quitting Desktop stops the client. With background mode enabled, closing the window keeps the client running in the tray.
+
+## Start mining
+
+You need an NVIDIA GPU, the vendor driver with OpenCL and working temperature readings. The first dataset requires about 2 GiB plus driver and application overhead.
+
+1. If your node is running, choose **Stop node**. Mining runs its own node.
+2. Open **Mining** and paste the public 0x receiving address from a wallet you control. You can also select **Use for mining** from the wallet.
+3. **RasterPool** is selected by default. Participants share strong rewards according to eligible work. Select **Solo** to keep the full strong reward on blocks you win. Desktop remembers your selection. Confirm the reward mode before starting.
+4. Choose **Detect devices**, select one or more GPUs and set the temperature cutoff. The maximum supported cutoff is 84 °C.
+5. Choose **Start mining** and verify the recipient, mode, devices and sampled cutoff before confirming. The client waits for a synchronized peer and builds the dataset on first use. Check **Logs** for progress. A running process alone does not confirm accepted work.
+
+Use **Stop mining** to end the session. A stale initial temperature sample triggers one fresh query. If mining stops, check the named GPU and the reported fault, then explicitly restart after resolving it. Mining consumes electricity and generates heat. Hardware and installer behavior still need independent qualification.
+
+## Troubleshooting
+
+| Symptom | Next step |
+| --- | --- |
+| No local height | Check the logs, availability of port 18545 and your peer connection. |
+| GPU detection unavailable | Install the NVIDIA driver, confirm that nvidia-smi works and reopen the app. |
+| Mining stops | Check cooling, telemetry and the synchronized peer. Restart explicitly after resolving the cause. |
+| The client cannot start | Reinstall the complete package. The launcher checks the bundled core against its recorded digest. |
+
+Use Windows **Settings → Apps** or `sudo apt remove rasterchain-desktop` to uninstall. User data stays in the local profile.
+
+[Build from source](BUILD.md) · [Explorer](https://explorer.rasterchain.org/) · [Mining guide](https://rasterchain.org/mining/)

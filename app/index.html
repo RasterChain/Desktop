@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>RasterChain</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+  <script defer src="wallet.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><img src="mark.svg" width="39" height="39" alt="">RasterChain</div>
+    <nav aria-label="Client">
+      <button data-view="wallet" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2M3 8h15"/><path d="M16 9h5v6h-5a3 3 0 0 1 0-6Z"/><path d="M16 12h.01"/></svg>Wallet</button>
+      <button data-view="node"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Node</button>
+      <button data-view="mining"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>Mining</button>
+      <button data-view="logs"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h12"/></svg>Logs</button>
+      <button data-view="explorer"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>Explorer</button>
+    </nav>
+    <button class="sidebar-action updates-nav" type="button" data-view="updates" aria-controls="updates" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg>Updates</button>
+    <button class="sidebar-action settings-nav" type="button" data-view="settings" aria-controls="settings" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v16M12 4v16M19 4v16M2 9h6m1 6h6m1-7h6"/></svg>Settings</button>
+    <label class="theme">Appearance<select id="theme"><option>Dark</option><option>Light</option><option>Cozy</option><option>Ash</option></select></label>
+  </aside>
+  <main>
+    <header><span>Mainnet &nbsp; / &nbsp; 45780</span><strong id="status" role="status">Starting interface…</strong></header>
+    <p id="recovery" role="status" hidden></p>
+    <div id="notice" role="alert" hidden></div>
+    <section id="wallet" aria-labelledby="wallet-title">
+      <div class="wallet-heading"><h1 id="wallet-title">Wallet</h1><span class="wallet-status" id="w-status">Checking wallet</span></div>
+      <div id="w-error" class="wallet-message error" role="alert" hidden></div>
+      <div id="w-message" class="wallet-message" role="status" hidden></div>
+      <div id="w-boot" class="card"><p>Opening the local wallet interface…</p></div>
+      <div id="w-welcome" class="card wallet-welcome" hidden>
+        <img src="mark.svg" alt="" width="132" height="132">
+        <h2>Set up your XRC wallet</h2>
+        <p>Create a wallet with a new recovery phrase, or restore one from an English recovery phrase or a private key. A password protects access on this device.</p>
+        <p class="wallet-backup">This installation holds one vault. A plaintext backup gives anyone who finds it access to your funds. Store it privately offline. Recovery phrase accounts use <code>m/44'/60'/0'/0/i</code>. After restoring, add existing accounts in their original order.</p>
+        <div class="wallet-actions"><button class="primary" type="button" id="w-generate">Create wallet</button><button type="button" id="w-restore-start">Restore wallet</button></div>
+      </div>
+      <div id="w-setup" class="card" hidden>
+        <div class="wallet-card-head"><h2 id="w-setup-title">Create wallet</h2><button type="button" class="wallet-quiet" id="w-setup-cancel">Cancel</button></div>
+        <div id="w-reveal" hidden>
+          <p>Write down every word in order and keep it somewhere private. Anyone with these words can access the wallet. Next, you’ll confirm three words from your backup.</p>
+          <ol id="w-words" class="wallet-words" aria-label="Recovery phrase in order"></ol>
+          <button class="primary" id="w-continue" type="button">I’ve saved the phrase</button>
+        </div>
+        <form id="w-create" class="wallet-form" autocomplete="off" hidden>
+          <div class="wallet-secret-heading"><p class="wallet-help">Enter the requested words from your backup.</p><button class="wallet-quiet" id="w-confirm-toggle" type="button" aria-controls="w-confirm-words" aria-pressed="false">Show words</button></div>
+          <div id="w-confirm-words" class="wallet-confirm-words">
+            <label><span>Word</span><input type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required data-secret></label>
+            <label><span>Word</span><input type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required data-secret></label>
+            <label><span>Word</span><input type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required data-secret></label>
+          </div>
+          <div class="pair"><label>Local password<input id="w-create-pass" type="password" autocomplete="off" spellcheck="false" minlength="12" maxlength="128" required data-secret></label><label>Confirm password<input id="w-create-repeat" type="password" autocomplete="off" spellcheck="false" minlength="12" maxlength="128" required data-secret></label></div>
+          <p class="wallet-help">Use at least 12 characters. Keep your recovery phrase as a separate backup.</p>
+          <button class="primary" type="submit">Create wallet</button>
+        </form>
+        <form id="w-restore" class="wallet-form" autocomplete="off" hidden>
+          <div class="wallet-secret-heading">
+            <label>Backup type<select id="w-restore-kind" autocomplete="off"><option value="12">12-word recovery phrase</option><option value="24">24-word recovery phrase</option><option value="key">Private key</option></select></label>
+            <button class="wallet-quiet" id="w-restore-toggle" type="button" aria-controls="w-restore-words w-restore-key" aria-pressed="false">Show words</button>
+          </div>
+          <div id="w-restore-words" class="wallet-restore-words"></div>
+          <label id="w-restore-key" hidden>64-digit hexadecimal private key<input id="w-restore-secret" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="72" required disabled data-secret></label>
+          <div class="pair"><label>Local password<input id="w-restore-pass" type="password" autocomplete="off" spellcheck="false" minlength="12" maxlength="128" required data-secret></label><label>Confirm password<input id="w-restore-repeat" type="password" autocomplete="off" spellcheck="false" minlength="12" maxlength="128" required data-secret></label></div>
+          <p class="wallet-help">Choose a password with at least 12 characters for this device.</p>
+          <button class="primary" type="submit">Restore wallet</button>
+        </form>
+      </div>
+      <div id="w-locked" class="card wallet-locked" hidden>
+        <h2>Unlock your wallet</h2>
+        <p>Use the password you set on this device.</p>
+        <form id="w-unlock" class="wallet-form" autocomplete="off"><label>Local password<input id="w-unlock-pass" type="password" autocomplete="off" spellcheck="false" maxlength="128" required data-secret></label><button class="primary" type="submit">Unlock wallet</button></form>
+      </div>
+      <div id="w-open" hidden>
+        <div class="card wallet-balance">
+          <div class="wallet-card-head"><h2>Balance</h2><button type="button" class="wallet-quiet" id="w-lock">Lock wallet</button></div>
+          <div class="wallet-amount"><output id="w-balance">—</output><span>XRC</span></div>
+          <div class="wallet-card-head"><p id="w-balance-height">Refresh to check the network balance.</p><button type="button" id="w-refresh" class="wallet-small">Refresh balance</button></div>
+          <p class="wallet-help">Balance lookups send your public address to rpc.rasterchain.org. Your recovery phrase and private keys stay on this device.</p>
+        </div>
+        <div class="wallet-columns">
+          <div class="card wallet-receive">
+            <div class="wallet-card-head"><h2>Receive XRC</h2></div>
+            <label>Account<select id="w-accounts" autocomplete="off"></select></label>
+            <button type="button" class="wallet-quiet" id="w-add" hidden>Add next account</button>
+            <p class="wallet-help">Share this public address to receive XRC on RasterChain Mainnet.</p>
+            <code class="wallet-address" id="w-address"></code>
+            <div class="wallet-actions"><button type="button" id="w-copy">Copy address</button><button type="button" id="w-history">View history ↗</button><button type="button" id="w-mine">Use for mining</button></div>
+          </div>
+          <div class="card wallet-send">
+            <div class="wallet-card-head"><h2 id="w-send-title">Send XRC</h2></div>
+            <p class="wallet-help" id="w-send-wait" role="status" hidden></p>
+            <form id="w-prepare" class="wallet-form" autocomplete="off">
+              <label>Recipient address<input id="w-to" placeholder="0x…" maxlength="42" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+              <label>Amount in XRC<input id="w-amount" placeholder="0.0" inputmode="decimal" maxlength="98" autocomplete="off" required></label>
+              <button class="primary" type="submit">Review transfer</button>
+            </form>
+            <form id="w-send" class="wallet-form" autocomplete="off" hidden>
+              <dl class="wallet-review" id="w-review"></dl>
+              <label>Local password<input id="w-send-pass" type="password" autocomplete="off" spellcheck="false" maxlength="128" required data-secret></label>
+              <div class="wallet-actions"><button class="primary" type="submit">Sign and send</button><button type="button" id="w-send-cancel">Cancel</button></div>
+            </form>
+          </div>
+        </div>
+        <div id="w-pending" class="card" hidden>
+          <div class="wallet-card-head"><h2>Transfer status</h2><span class="wallet-status" id="w-receipt">Submitted</span></div>
+          <code class="wallet-address" id="w-hash"></code>
+          <div class="wallet-actions"><button type="button" id="w-receipt-refresh">Check receipt</button><button type="button" id="w-explorer">View in explorer ↗</button></div>
+          <form id="w-retry" class="wallet-form" autocomplete="off" hidden>
+            <p class="wallet-help">If submission was interrupted, you can resubmit the same transaction. Check the hash, recipient and fee in the confirmation window. No new payment will be created.</p>
+            <label>Local password<input id="w-retry-pass" type="password" autocomplete="off" spellcheck="false" maxlength="128" required data-secret></label>
+            <button type="submit">Review resubmission</button>
+          </form>
+        </div>
+      </div>
+    </section>
+    <section id="node" hidden>
+      <h1>Archive node</h1>
+      <div class="card overview">
+        <img src="mark.svg" alt="" width="150" height="150">
+        <div>Local block height</div>
+        <div id="height">—</div>
+        <p id="hint">Start your node to synchronize with RasterChain.</p>
+        <button class="primary" id="start">Start node</button>
+        <button class="stop" hidden>Stop node</button>
+      </div>
+      <div class="card">
+        <h2>Peer connection</h2>
+        <label>RasterChain peer address
+          <input id="peer" maxlength="300" placeholder="RasterChain Official Archive Node" spellcheck="false" autocomplete="off">
+        </label>
+        <p>Leave blank to use the RasterChain Official Archive Node, or enter an enode address. Changes apply on the next start.</p>
+      </div>
+      <div class="row"><span>Local RPC</span><code>127.0.0.1:18545</code></div>
+    </section>
+    <section id="mining" hidden>
+      <h1>GPU mining</h1>
+      <div class="card">
+        <label>Payout address<input id="beneficiary" placeholder="Public 0x address for your rewards" maxlength="42" spellcheck="false" autocomplete="off"></label>
+        <div class="pair">
+          <label>Reward mode<select id="mode"><option value="pool" selected>RasterPool</option><option value="solo">Solo</option></select></label>
+          <label>Temperature cutoff (°C)<input id="cutoff" type="number" min="2" max="84" value="84"></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="row"><h2>NVIDIA GPUs</h2><button id="detect">Detect devices</button></div>
+        <div id="cards"><p>Detect your GPUs and choose the devices to use.</p></div>
+      </div>
+      <p id="mineHint">Mining starts a node and prepares a dataset of about 2 GiB on first use. Your GPU will draw power and generate heat.</p>
+      <button id="mine" class="primary">Start mining</button>
+      <button class="stop" hidden>Stop mining</button>
+    </section>
+    <section id="explorer" hidden>
+      <div class="row"><h1>Explorer</h1><button id="public-explorer">Open web explorer ↗</button></div>
+      <p id="local-summary">Start your node to browse the local archive.</p>
+      <form id="search-form" class="card">
+        <label>Block height, block hash, transaction hash or address
+          <input id="query" maxlength="96" autocomplete="off" spellcheck="false" placeholder="Search your local node">
+        </label>
+        <div class="row"><button class="primary" type="submit" id="search">Search</button><button type="button" id="recent">Latest blocks</button></div>
+      </form>
+      <h2 id="result-title" role="status"></h2>
+      <dl id="results"></dl>
+    </section>
+    <section id="logs" hidden>
+      <div class="row"><h1>Session logs</h1><label class="inline"><input type="checkbox" id="tail" checked> Follow latest</label></div>
+      <pre id="output">No events yet.</pre>
+      <details><summary>Desktop history</summary><p>Only startup, shutdown and error events are saved. Session messages stay in memory.</p><pre id="history"></pre></details>
+    </section>
+    <section id="updates" aria-labelledby="updates-title" hidden>
+      <h1 id="updates-title">Updates</h1>
+      <div class="card updates-card">
+        <h2 id="updates-state" role="status">Loading update status…</h2>
+        <p id="updates-message" hidden></p>
+        <dl class="updates-details">
+          <div><dt>Installed version</dt><dd id="updates-current">—</dd></div>
+          <div><dt>Last checked</dt><dd><time id="updates-checked">Never</time></dd></div>
+        </dl>
+        <label class="inline updates-toggle"><input id="updates-auto" type="checkbox" aria-describedby="updates-help" checked disabled> Check for updates automatically</label>
+        <p id="updates-help">Installation starts only when you choose Install update.</p>
+        <p id="updates-warning" hidden></p>
+        <p id="updates-error" role="alert" hidden></p>
+        <div class="updates-actions">
+          <button id="updates-install" class="primary" type="button" aria-describedby="updates-warning" hidden>Install update</button>
+          <button id="updates-check" type="button" disabled>Check now</button>
+          <button id="updates-releases" type="button">Open GitHub Releases ↗</button>
+        </div>
+      </div>
+    </section>
+    <section id="settings" aria-labelledby="settings-title" hidden>
+      <h1 id="settings-title">Settings</h1>
+      <p id="settings-message" role="status" hidden></p>
+      <div class="card settings-card">
+        <h2>Desktop</h2>
+        <div class="settings-options">
+          <label class="inline settings-toggle"><input id="settings-tray" type="checkbox" aria-describedby="settings-desktop-help" disabled> Minimize to tray and stay in the background when closed</label>
+          <label class="inline settings-toggle"><input id="settings-startup" type="checkbox" aria-describedby="settings-desktop-help" disabled> Launch at sign-in</label>
+        </div>
+        <p id="settings-desktop-help">Both options are off by default. A running node or miner stays active in the tray. Choose Quit and stop client to exit.</p>
+      </div>
+      <div class="card settings-card">
+        <h2>Wallet lock</h2>
+        <div class="settings-options">
+          <label class="inline settings-toggle"><input id="settings-lock-minimize" type="checkbox" checked disabled> Lock when minimized</label>
+          <label class="inline settings-toggle"><input id="settings-lock-blur" type="checkbox" disabled> Lock when Desktop loses focus</label>
+          <label class="settings-timeout">Lock after inactivity<select id="settings-timeout" disabled><option value="1">1 minute</option><option value="2">2 minutes</option><option value="5" selected>5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option></select></label>
+        </div>
+        <p>By default the wallet locks when minimized or after 5 minutes of inactivity. Locking when Desktop loses focus is off by default.</p>
+        <p>The wallet always locks when Desktop goes to the tray, the computer suspends, or the screen locks.</p>
+        <button id="settings-lock" type="button" disabled>Lock wallet now</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
