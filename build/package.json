@@ -1,0 +1,11 @@
+{
+  "name": "rasterchain-desktop-packaging",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@electron/asar": "4.3.4",
+    "@electron/fuses": "2.1.3",
+    "resedit": "3.1.1"
+  }
+}

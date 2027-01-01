@@ -1,0 +1,344 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const {spawn} = require("node:child_process");
+const {createHash} = require("node:crypto");
+const {EventEmitter, once} = require("node:events");
+const fs = require("node:fs");
+const {createRequire, isBuiltin} = require("node:module");
+const os = require("node:os");
+const path = require("node:path");
+const {test} = require("node:test");
+const {setTimeout: delay} = require("node:timers/promises");
+
+const stateFile = "desktop-diagnostics-v1.json";
+const dummyBinary = "RasterChain lifecycle fixture. The launcher may only spawn the inert Node child.";
+const marker = (directory, name) => path.join(directory, name);
+
+function fixtureDirectory(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rasterchain-lifecycle-"));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  return directory;
+}
+
+function readState(directory) {
+  return JSON.parse(fs.readFileSync(marker(directory, stateFile), "utf8"));
+}
+
+function eventTypes(directory) {
+  return readState(directory).events.map(event => event.type);
+}
+
+async function waitForMarker(directory, name) {
+  const file = marker(directory, name);
+  const deadline = performance.now() + 5000;
+  while (!fs.existsSync(file) && performance.now() < deadline) await delay(20);
+  assert.ok(fs.existsSync(file), `Missing child marker ${name}`);
+}
+
+function pipeChild(directory, behavior) {
+  // A bounded fixture with no networking, hardware, keys or chain code.
+  const watchdog = setTimeout(() => { process.exitCode = 91; process.stdin.destroy(); }, 8000);
+  process.stdin.on("end", () => {
+    fs.writeFileSync(marker(directory, "pipe-eof"), "EOF");
+    if (behavior !== "stubborn") clearTimeout(watchdog);
+  });
+  process.stdin.resume();
+  fs.writeFileSync(marker(directory, "child-ready"), "ready");
+  if (behavior === "unexpected") {
+    clearTimeout(watchdog);
+    process.stdin.destroy();
+    process.exitCode = 23;
+  }
+}
+
+function candidateFiles() {
+  assert.equal(process.platform, "linux", "Use the dedicated Linux Cloud workspace");
+  assert.ok(process.env.CANDIDATE, "Set CANDIDATE to the standalone Desktop source root");
+  const candidate = path.resolve(process.env.CANDIDATE);
+  const source = path.join(candidate, "app");
+  const archive = process.env.APP_ASAR && path.resolve(process.env.APP_ASAR);
+  const asar = archive && createRequire(path.join(candidate, "build/package.json"))("@electron/asar");
+  const read = name => archive ? asar.extractFile(archive, name).toString() :
+    fs.readFileSync(path.join(source, name), "utf8");
+  const profile = JSON.parse(read("package.json"));
+  assert.equal(profile.version, "1.0.0");
+  if (archive) assert.match(profile.coreSha256, /^[0-9a-f]{64}$/);
+  profile.coreSha256 = createHash("sha256").update(dummyBinary).digest("hex");
+  return {source, read, profile, bundled: Boolean(archive)};
+}
+
+async function launch(directory, behavior = "normal") {
+  const {source, read, profile, bundled} = candidateFiles();
+  const binary = marker(directory, "rasterchain-core");
+  fs.writeFileSync(binary, dummyBinary);
+  const handlers = new Map();
+  const children = [];
+  const notifications = [];
+  let sourceDiagnostics;
+  if (!bundled) sourceDiagnostics = createRequire(path.join(source, "main.cjs"))("./diagnostics.cjs");
+  let locks = 0;
+  let quitRequests = 0;
+  let window;
+  let completeQuit;
+  let resolveWindow;
+  const quit = new Promise(resolve => { completeQuit = resolve; });
+  const windowLoaded = new Promise(resolve => { resolveWindow = resolve; });
+
+  const web = Object.assign(new EventEmitter(), {
+    mainFrame: {url: "rasterapp://desktop/index.html"},
+    isDestroyed: () => false,
+    setWindowOpenHandler() {},
+    send: name => notifications.push(name)
+  });
+  const app = Object.assign(new EventEmitter(), {
+    setName() {}, enableSandbox() {}, disableHardwareAcceleration() {},
+    commandLine: {appendSwitch() {}},
+    requestSingleInstanceLock: () => true,
+    whenReady: () => Promise.resolve(),
+    getPath: () => directory,
+    quit() {
+      quitRequests++;
+      let prevented = false;
+      app.emit("before-quit", {preventDefault() { prevented = true; }});
+      if (!prevented) {
+        app.emit("will-quit");
+        completeQuit();
+      }
+    }
+  });
+  const powerMonitor = new EventEmitter();
+  const electron = {protocol:{registerSchemesAsPrivileged(schemes){assert.equal(schemes[0].scheme,"rasterapp");}},
+    app, powerMonitor,
+    Menu: {setApplicationMenu() {}},
+    ipcMain: {handle: (name, fn) => handlers.set(name, fn)},
+    dialog: {showErrorBox() { assert.fail("Packaged launcher failed to open"); }},
+    session: {fromPartition:()=>({protocol:{handle(scheme){assert.equal(scheme,"rasterapp");}},
+      webRequest: {onBeforeRequest() {}}, setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {}
+    })},
+    BrowserWindow: class extends EventEmitter {
+      constructor() { super(); window = this; }
+      webContents = web;
+      isDestroyed() { return false; }
+      hide() {}
+      loadURL() { resolveWindow(); }
+    }
+  };
+  const platform = Object.assign(new EventEmitter(), {
+    platform: "linux", resourcesPath: directory, env: {}, version: process.version, versions: process.versions,
+    nextTick: process.nextTick
+  });
+  const boundary = name => () => assert.fail(`Unexpected ${name} access`);
+  const fakeRequire = name => {
+    const moduleName = name.replace(/^node:/, "");
+    const network = boundary("network");
+    switch (moduleName) {
+      case "electron": return electron;
+      case "./package.json": return profile;
+      case "./diagnostics.cjs":
+        if (!bundled) return sourceDiagnostics;
+        break;
+      case "./vault.cjs":
+        if (!bundled) return {createVault: () => ({lock: () => locks++, invoke: boundary("wallet action")})};
+        break;
+      case "./transfers.cjs":
+        if (!bundled) return {createTransfers: () => ({})};
+        break;
+      case "./settings.cjs": return require(path.join(source,"settings.cjs"));
+      case "./updates.cjs": return require(path.join(source,"updates.cjs"));
+      case "./chain-view.cjs":
+        if (!bundled) return {createChainView: boundary("chain RPC")};
+        break;
+      case "ethers":
+        if (!bundled) return {getAddress: boundary("mining")};
+        break;
+      case "http":
+      case "https": return {...require(name), request: network, get: network, createServer: network};
+      case "http2": return {...require(name), connect: network, createServer: network, createSecureServer: network};
+      case "net":
+      case "tls": return {...require(name), connect: network, createConnection: network, createServer: network};
+      case "dgram": return {...require(name), createSocket: network};
+      case "dns":
+      case "dns/promises": return new Proxy(require(name), {get: (target, key) =>
+        key === "promises" ? fakeRequire("dns/promises") : typeof target[key] === "function" ? network : target[key]});
+      case "process": return platform;
+      case "child_process": return {
+        execFile: boundary("hardware"),
+        spawn(executable, args, options) {
+          assert.equal(executable, binary);
+          assert.equal(args[0], "node");
+          assert.ok(args.includes("--parent-pipe"));
+          assert.equal(options.shell, false);
+          assert.deepEqual(options.stdio, ["pipe", "ignore", "pipe"]);
+          const child = spawn(process.execPath, [__filename, "--pipe-child", directory, behavior], {
+            shell: false, stdio: options.stdio, env: {}
+          });
+          children.push({child, closed: once(child, "close")});
+          return child;
+        }
+      };
+      default: if (isBuiltin(name)) return require(name);
+    }
+    throw Error(`Unexpected module ${name}`);
+  };
+
+  const timers = new Map();
+  let now = 0;
+  const setTimer = (action, ms) => {
+    const handle = {};
+    timers.set(handle, {action, due: now + ms});
+    return handle;
+  };
+  const clearTimer = handle => timers.delete(handle);
+  function advance(ms) {
+    now += ms;
+    for (const [handle, timer] of timers) {
+      if (timer.due <= now) {
+        timers.delete(handle);
+        timer.action();
+      }
+    }
+  }
+
+  const module = {exports: {}};
+  const entry = new Function("require", "__dirname", "__filename", "process", "module", "exports",
+    "setTimeout", "clearTimeout", "fetch", read("main.cjs"));
+  entry(fakeRequire, source, path.join(source, "main.cjs"), platform, module, module.exports,
+    setTimer, clearTimer, boundary("network"));
+  await windowLoaded;
+  const sender = {sender: web, senderFrame: web.mainFrame};
+  return {
+    app, web, window, powerMonitor, children, notifications, advance, quit, bundled,
+    get locks() { return locks; },
+    get quitRequests() { return quitRequests; },
+    invoke: (name, input) => handlers.get(`raster:${name}`)(sender, input)
+  };
+}
+
+async function start(launcher, directory) {
+  assert.equal(launcher.children.length, 0, "Launcher started a child before explicit IPC");
+  assert.equal((await launcher.invoke("start", {mode: "node"})).state, "starting");
+  await waitForMarker(directory, "child-ready");
+  assert.equal(launcher.children.length, 1);
+  return launcher.children[0];
+}
+
+async function runWorker(directory) {
+  const launcher = await launch(directory);
+  await start(launcher, directory);
+  fs.writeFileSync(marker(directory, "launcher-ready"), "ready");
+}
+
+if (process.argv[2] === "--pipe-child") {
+  pipeChild(process.argv[3], process.argv[4]);
+} else if (process.argv[2] === "--desktop-worker") {
+  runWorker(process.argv[3]).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+} else {
+  test("normal quit closes the real control pipe, waits and records a clean shutdown", {timeout: 12000}, async t => {
+    const directory = fixtureDirectory(t);
+    const launcher = await launch(directory);
+    assert.equal((await launcher.invoke("status")).diagnostics.recoveredFromUncleanExit, false);
+    launcher.powerMonitor.emit("lock-screen");
+    launcher.powerMonitor.emit("suspend");
+    launcher.window.emit("minimize");
+    assert.deepEqual(launcher.notifications, Array(3).fill("raster:locked"));
+    const lock = launcher.web.listeners("did-start-loading")[0];
+    assert.equal(typeof lock, "function");
+    assert.ok(launcher.web.listeners("destroyed").includes(lock));
+    assert.ok(launcher.app.listeners("before-quit").includes(lock));
+    launcher.web.emit("did-start-loading");
+    launcher.web.emit("destroyed");
+    if (!launcher.bundled) assert.equal(launcher.locks, 5);
+
+    const child = await start(launcher, directory);
+    launcher.app.quit();
+    assert.equal(launcher.quitRequests, 1);
+    assert.equal(readState(directory).dirty, true);
+    await launcher.quit;
+    assert.deepEqual(await child.closed, [0, null]);
+    assert.ok(fs.existsSync(marker(directory, "pipe-eof")));
+    assert.equal(launcher.quitRequests, 2);
+    if (!launcher.bundled) assert.ok(launcher.locks > 5);
+    assert.deepEqual(eventTypes(directory), ["desktop-start", "node-start", "node-stop", "desktop-stop"]);
+    assert.equal(readState(directory).dirty, false);
+  });
+
+  test("renderer crash stops the child and leaves a recovery warning for the next startup", {timeout: 12000}, async t => {
+    const directory = fixtureDirectory(t);
+    const launcher = await launch(directory);
+    const child = await start(launcher, directory);
+    launcher.web.emit("render-process-gone");
+    await launcher.quit;
+    assert.deepEqual(await child.closed, [0, null]);
+    assert.ok(fs.existsSync(marker(directory, "pipe-eof")));
+    assert.ok(eventTypes(directory).includes("renderer-gone"));
+    assert.equal(readState(directory).dirty, true);
+
+    const reopened = await launch(directory);
+    const status = await reopened.invoke("status");
+    assert.equal(status.state, "stopped");
+    assert.equal(status.diagnostics.recoveredFromUncleanExit, true);
+    assert.equal(reopened.children.length, 0);
+    reopened.app.quit();
+    await reopened.quit;
+  });
+
+  test("forced shutdown waits for the timeout and records the interrupted exit", {timeout: 12000}, async t => {
+    const directory = fixtureDirectory(t);
+    const launcher = await launch(directory, "stubborn");
+    const child = await start(launcher, directory);
+    launcher.app.quit();
+    await waitForMarker(directory, "pipe-eof");
+    launcher.advance(89999);
+    assert.equal(child.child.signalCode, null);
+    assert.equal(child.child.exitCode, null);
+    assert.equal(launcher.quitRequests, 1);
+    assert.equal(eventTypes(directory).includes("client-forced-stop"), false);
+    launcher.advance(1);
+    await launcher.quit;
+    assert.deepEqual(await child.closed, [null, "SIGKILL"]);
+    assert.ok(eventTypes(directory).includes("client-forced-stop"));
+    assert.equal(readState(directory).dirty, true);
+    assert.equal(launcher.children.length, 1);
+  });
+
+  test("unexpected child exit records failure and never starts a replacement", {timeout: 12000}, async t => {
+    const directory = fixtureDirectory(t);
+    const launcher = await launch(directory, "unexpected");
+    const child = await start(launcher, directory);
+    assert.deepEqual(await child.closed, [23, null]);
+    launcher.advance(300000);
+    const status = await launcher.invoke("status");
+    assert.equal(status.state, "error");
+    assert.match(status.error, /exited unexpectedly/);
+    assert.ok(eventTypes(directory).includes("node-error"));
+    assert.equal(launcher.children.length, 1);
+    launcher.app.quit();
+    await launcher.quit;
+  });
+
+  test("parent loss delivers kernel pipe EOF to the inert child and leaves a dirty marker", {timeout: 14000}, async t => {
+    const directory = fixtureDirectory(t);
+    const worker = spawn(process.execPath, [__filename, "--desktop-worker", directory], {
+      shell: false, stdio: ["ignore", "ignore", "inherit"],
+      env: {CANDIDATE: process.env.CANDIDATE, APP_ASAR: process.env.APP_ASAR}
+    });
+    const closed = once(worker, "close");
+    try {
+      await waitForMarker(directory, "launcher-ready");
+      assert.equal(readState(directory).dirty, true);
+      assert.equal(fs.existsSync(marker(directory, "pipe-eof")), false);
+      assert.equal(worker.kill("SIGKILL"), true);
+      assert.deepEqual(await closed, [null, "SIGKILL"]);
+      await waitForMarker(directory, "pipe-eof");
+      assert.equal(readState(directory).dirty, true);
+      assert.equal(eventTypes(directory).includes("desktop-stop"), false);
+    } finally {
+      if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+      await closed;
+    }
+  });
+}

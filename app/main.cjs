@@ -1,0 +1,467 @@
+"use strict";
+
+const {app, Tray, BrowserWindow, Menu, session, ipcMain, shell, dialog, clipboard, powerMonitor} = require("electron");
+const {getAddress} = require("ethers");
+const {createChainView} = require("./chain-view.cjs");
+const {openDiagnostics} = require("./diagnostics.cjs");
+let diagnostics, interrupted = false, confirming = false;
+const {createSettings} = require("./settings.cjs");
+const {createUpdates,releasesURL} = require("./updates.cjs");
+const {createVault} = require("./vault.cjs");
+const {createTransfers} = require("./transfers.cjs");
+const {spawn, execFile} = require("node:child_process");
+const {createHash} = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const {isIP} = require("node:net");
+const path = require("node:path");
+const {protocol} = require("electron");
+protocol.registerSchemesAsPrivileged([{scheme:"rasterapp", privileges:{standard:true, secure:true}}]);
+const profile = require("./package.json");
+const windows = process.platform === "win32";
+const core = path.join(process.resourcesPath, "rasterchain-core" + (windows ? ".exe" : ""));
+const peer = "enode://a6a01db97d095bc84a950cec56e0dd42d634c35826eb597e2762c8549a4a583c6dd4cfe181ff8ab6efa4a1aa7febf43be659ab903eeb6c2b236bdd727fc426bb@15.235.162.235:30303?discport=0";
+const rpcPort = 18545;
+const page = name => "rasterapp://desktop/" + name;
+const index = page("index.html");
+const uuid = /^GPU-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+// Leave unrelated shell credentials and runtime overrides out of both children.
+const childEnv = {};
+for (const name of ["SystemRoot", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                    "TEMP", "TMP", "HOME", "TMPDIR", "XDG_CACHE_HOME", "LANG"]) {
+  if (process.env[name]) childEnv[name] = process.env[name];
+}
+
+if (windows) {
+  // NVML initialization needs Windows installation paths. Do not inherit
+  // the user's executable search list, app credentials or CLI overrides.
+  for (const name of ["ProgramFiles","ProgramW6432","ProgramData","ALLUSERSPROFILE","SystemDrive"]) {
+    if (process.env[name]) childEnv[name]=process.env[name];
+  }
+  childEnv.Path="C:\\Windows\\System32;C:\\Windows";
+}
+
+app.setName(profile.productName);
+if (windows) app.setAppUserModelId(profile.userModelId);
+app.enableSandbox();
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch("disable-background-networking");
+app.commandLine.appendSwitch("no-proxy-server");
+app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
+
+let win, active, inventory, quitting = false;
+const status = {state: "stopped", mode: "node", height: null, logs: [], error: null};
+
+function deviceID(value) {
+  if (typeof value !== "string" || !uuid.test(value) || !/[1-9a-f]/i.test(value.slice(4))) {
+    throw new Error("Select a valid NVIDIA GPU UUID.");
+  }
+  return "GPU-" + value.slice(4).toLowerCase();
+}
+
+// Only the explicit inventory button reaches this command. Never search PATH
+// or start a miner when a device is detected.
+function devices() {
+  if (inventory) throw new Error("A device scan is already running.");
+  const smi = windows ? "C:\\Windows\\System32\\nvidia-smi.exe" : "/usr/bin/nvidia-smi";
+  const args = ["--query-gpu=uuid,name,memory.total,temperature.gpu", "--format=csv,noheader,nounits"];
+  return new Promise((resolve, reject) => {
+    inventory = execFile(smi, args, {env: childEnv, windowsHide: true, shell: false, timeout: 3000, maxBuffer: 32768}, (err, text, stderr) => {
+      inventory = null;
+      if (err) {
+        const code=err.code;
+        const message=err.killed ? "NVIDIA device detection timed out. Wait a moment and retry." :
+          code==="ENOENT" ? "nvidia-smi was not found. Check the NVIDIA driver installation." :
+          code==="EACCES" || code==="EPERM" ? "Windows or Linux denied access to nvidia-smi." :
+          /failed to initialize NVML/i.test(String(text)+" "+String(stderr)) ?
+          "The NVIDIA driver could not initialize NVML. Restart Desktop and check the driver if this continues." :
+          "NVIDIA inventory failed"+(Number.isInteger(code)?" (exit "+code+")":"")+". Check the driver and retry.";
+        return reject(new Error(message));
+      }
+      try {
+        const ids = new Set();
+        const rows = text.trim() ? text.trim().split(/\r?\n/) : [];
+        resolve(rows.map(line => {
+          const m = line.match(/^([^,]+),\s*(.{1,130}),\s*(\d+),\s*([^,]+)$/);
+          if (!m) throw new Error();
+          const id = deviceID(m[1]);
+          const model = m[2].trim().replace(/^"(.*)"$/, "$1").replace(/""/g, '"');
+          const memoryMiB = Number(m[3]);
+          if (ids.has(id) || !/^[ -~]{1,128}$/.test(model) || !Number.isSafeInteger(memoryMiB) || memoryMiB <= 0) {
+            throw new Error();
+          }
+          ids.add(id);
+          const temp = /^\d{1,3}$/.test(m[4]) ? Number(m[4]) : null;
+          const temperatureC = Number.isInteger(temp) && temp > 0 && temp <= 125 ? temp : null;
+          return {id, model, temperatureC, memoryMiB};
+        }));
+      } catch {
+        reject(new Error("The NVIDIA device list could not be verified."));
+      }
+    });
+  });
+}
+
+function argumentsFor(options, dir) {
+  const {mode, beneficiary, gpus, cutoff, pool} = options || {};
+  if (mode !== "node" && mode !== "mine") throw new Error("Choose node or miner.");
+  if (options.peer != null && typeof options.peer !== "string") throw new Error("Invalid peer.");
+  const endpoint = options.peer?.trim() || peer;
+  const parsed = endpoint.match(/^enode:\/\/[0-9a-fA-F]{128}@(?:\[([:0-9a-fA-F.]+)\]|([\d.]+)):(\d{1,5})(?:\?discport=0)?$/);
+  if (!parsed || (parsed[1] ? isIP(parsed[1]) !== 6 : isIP(parsed[2]) !== 4) ||
+      Number(parsed[3]) < 1 || Number(parsed[3]) > 65535) {
+    throw new Error("Use a RasterChain enode with a numeric IP and port.");
+  }
+  const args = [mode, "--parent-pipe", "--datadir", dir, "--peer", endpoint, "--rpc", "127.0.0.1:" + rpcPort];
+  if (mode === "node") return args;
+  if (typeof beneficiary !== "string" || !/^0x(?!0{40}$)[a-fA-F0-9]{40}$/.test(beneficiary)) {
+    throw new Error("Enter a nonzero public payout address beginning with 0x.");
+  }
+  if (!Array.isArray(gpus) || !gpus.length || gpus.length > 64) throw new Error("Select one or more GPUs.");
+  const ids = Array.from(gpus, deviceID);
+  if (new Set(ids).size !== ids.length) throw new Error("Each GPU can only be selected once.");
+  if (!Number.isInteger(cutoff) || cutoff < 2 || cutoff > 84 || typeof pool !== "boolean") {
+    throw new Error("Use a cutoff from 2 to 84°C and choose solo or pool.");
+  }
+  args.push("--beneficiary", beneficiary, "--gpu", ids.join(","), "--cutoff", String(cutoff));
+  args.push(pool ? "--pool" : "--pool=false");
+  return args;
+}
+
+// The packager pins the exact platform executable in the application manifest.
+function verifyCore() {
+  if (!/^[0-9a-f]{64}$/.test(profile.coreSha256) || !fs.lstatSync(core).isFile()) throw new Error();
+  const hash = createHash("sha256");
+  const buf = Buffer.allocUnsafe(1024 * 1024);
+  const file = fs.openSync(core, "r");
+  try {
+    let n;
+    while ((n = fs.readSync(file, buf, 0, buf.length, null))) hash.update(buf.subarray(0, n));
+  } finally {
+    fs.closeSync(file);
+  }
+  if (hash.digest("hex") !== profile.coreSha256) throw new Error();
+}
+
+function logLine(run, line) {
+  if (run !== active) return;
+  const message = line.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 500);
+  if (!message) return;
+  if (message.endsWith("Local RPC ready")) run.ready = true;
+  if (message.includes("Miner waiting for")) status.phase = "Waiting for peer";
+  if (message.endsWith("Preparing GPU dataset")) status.phase = "Preparing GPUs";
+  if (message.endsWith("GPU worker ready")) status.phase = "GPU worker ready";
+  status.logs.push(message);
+  if (status.logs.length > 100) status.logs.shift();
+}
+
+async function start(options) {
+  if (confirming) throw Error("Finish the mining confirmation first.");
+  if (active) throw new Error("Stop the current client first.");
+  const dir = path.join(app.getPath("userData"), "chain-45780");
+  if (options?.mode === "mine" && options.pool === undefined) options = {...options, pool:true};
+  const args = argumentsFor(options, dir);
+  if (options.mode === "mine") {
+    let address;
+    try { address = getAddress(options.beneficiary); }
+    catch { throw Error("Check the payout address capitalization and checksum."); }
+    confirming = true;
+    try {
+      const {response} = await dialog.showMessageBox(win, {
+        type: "question", title: "Confirm mining payout", message: "Start mining on RasterChain Mainnet 45780?",
+        detail: [options.pool ? "RasterPool" : "Solo", "Payout to " + address,
+          "Selected GPUs", ...options.gpus, "Sampled cutoff " + options.cutoff + " °C",
+          "Check the full address. Mining consumes electricity and generates heat."].join("\n"),
+        buttons: ["Cancel", "Start mining"], defaultId: 0, cancelId: 0, noLink: true
+      });
+      if (response !== 1 || quitting || win.isDestroyed()) return {...status, canceled: true};
+    } finally { confirming = false; }
+  }
+  const kind = options.mode === "mine" ? "miner" : "node";
+  Object.assign(status, {health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
+  let proc;
+  try {
+    verifyCore();
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error();
+    proc = spawn(core, args, {env: childEnv, cwd: process.resourcesPath, shell: false, windowsHide: true,
+      stdio: ["pipe", "ignore", "pipe"]});
+  } catch {
+    status.state = "error";
+    diagnostics.record(kind + "-error");
+    status.error = "Could not verify or start the bundled client. Check the extracted files and data directory.";
+    return status;
+  }
+  diagnostics.record(kind + "-start");
+  const run = active = {proc, ready: false, stopping: false};
+  proc.stdin?.on("error", () => {
+    if (active === run && !run.stopping) status.error = "The client control pipe closed unexpectedly.";
+  });
+  let partial = "";
+  proc.stderr?.setEncoding("utf8").on("data", text => {
+    const lines = (partial + text).split("\n");
+    partial = lines.pop().slice(0, 500);
+    for (const line of lines) logLine(run, line);
+  });
+  proc.on("error", () => {
+    if (active === run) status.error = "Could not control the bundled client. Check permissions and driver files.";
+  });
+  run.closed = new Promise(resolve => proc.once("close", (code, signal) => {
+    clearTimeout(run.deadline);
+    if (active === run) {
+      logLine(run, partial);
+      active = null;
+      status.health = null;
+      diagnostics.record(kind + (run.stopping && code === 0 && !run.forced ? "-stop" : "-error"));
+      status.height = null;
+      if (run.stopping && code === 0 && !run.forced) {
+        status.state = "stopped";
+        status.error = null;
+      } else {
+        status.state = "error";
+        status.error = (run.forced ? "Client shutdown timed out. The process was forcibly stopped. " :
+          "Client exited unexpectedly (" + (signal || code || "closed") + "). ") +
+          (status.logs.at(-1) || status.error || "Check the extracted files, OpenCL driver and local RPC port 18545.");
+      }
+    }
+    resolve();
+  }));
+  return status;
+}
+
+async function stop() {
+  const run = active;
+  if (!run) return status;
+  if (!run.stopping) {
+    run.stopping = true;
+    Object.assign(status, {state: "stopping", height: null, error: null});
+    run.proc.stdin?.end();
+    run.deadline = setTimeout(() => {
+      if (active === run) {
+        interrupted = run.forced = true;
+        diagnostics.record("client-forced-stop");
+        run.proc.kill("SIGKILL");
+      }
+    }, 90000);
+  }
+  await run.closed;
+  return status;
+}
+
+function localView(run) {
+  const valid = () => run && active === run && run.ready && !run.stopping;
+  return createChainView((method, params) => new Promise((resolve, reject) => {
+    if (!valid()) return reject(Error());
+    const body = JSON.stringify({jsonrpc:"2.0", id:1, method, params});
+    const request = http.request({host:"127.0.0.1", port:rpcPort, method:"POST", agent:false,
+      headers:{"Content-Type":"application/json", "Content-Length":Buffer.byteLength(body)},
+      signal:AbortSignal.timeout(3000)}, response => {
+      let text = "";
+      response.on("error", reject);
+      response.setEncoding("utf8").on("data", chunk => {
+        text += chunk;
+        if (text.length > 524288) response.destroy(Error());
+      });
+      response.on("end", () => {
+        try {
+          const row = JSON.parse(text);
+          if (!valid() || response.statusCode !== 200 || row.jsonrpc !== "2.0" || row.id !== 1 ||
+              row.error || !Object.hasOwn(row,"result")) throw Error();
+          resolve(row.result);
+        } catch { reject(Error()); }
+      });
+    });
+    request.on("error", reject);
+    request.end(body);
+  }));
+}
+
+async function lookup(query) {
+  const run = active;
+  if (!run?.ready || run.stopping) throw Error("Start your local node to explore blocks.");
+  if (run.searching) throw Error("Wait for the current search to finish.");
+  run.searching = true;
+  try { return await localView(run).lookup(query); }
+  finally { run.searching = false; }
+}
+
+async function readStatus() {
+  const run = active;
+  if (run?.ready && !run.stopping) {
+    run.poll ??= localView(run).health().catch(() => null).finally(() => { run.poll = null; });
+    const health = await run.poll;
+    if (run === active && !run.stopping) {
+      status.health = health;
+      status.height = health?.height ?? null;
+      status.error = health ? null : "Waiting for verified local mainnet data on port 18545.";
+      status.state = health ? "running" : "starting";
+    }
+  }
+  return {...status, diagnostics:diagnostics.snapshot()};
+}
+
+function show() {
+  diagnostics = openDiagnostics(app.getPath("userData"));
+  app.on("will-quit", () => { if (!interrupted && !active) diagnostics.close(); });
+  const local = session.fromPartition("persist:rasterchain-gui", {cache: false});
+  // Read the packaged renderer from the exact asset list on this session.
+  const files = new Map(Object.entries({
+    "index.html":"text/html; charset=utf-8", "style.css":"text/css",
+    "app.js":"text/javascript", "wallet.js":"text/javascript",
+    "mark.svg":"image/svg+xml", "manrope.woff2":"font/woff2"
+  }).map(([name,type]) => [page(name), {name,type}]));
+  local.protocol.handle("rasterapp", async request => {
+    const asset = files.get(request.url);
+    if (request.method !== "GET" || !asset) return new Response(null,{status:404});
+    const bytes = await fs.promises.readFile(path.join(__dirname,asset.name));
+    return new Response(bytes,{headers:{"Content-Type":asset.type,"Cache-Control":"no-store"}});
+  });
+  local.webRequest.onBeforeRequest((request, done) => done({cancel: !files.has(request.url)}));
+  local.setPermissionCheckHandler(() => false);
+  local.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  local.on("will-download", event => event.preventDefault());
+  Menu.setApplicationMenu(null);
+  win = new BrowserWindow({
+    title: profile.productName, width: 1200, height: 820, minWidth: 880, minHeight: 620,
+    show: false, backgroundColor: "#0c1015", icon: path.join(process.resourcesPath, "mark.png"),
+    webPreferences: {session: local, preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true,
+      webviewTag: false, devTools: false, spellcheck: false, navigateOnDragDrop: false}
+  });
+  const web = win.webContents;
+  let transferDialog = false;
+  const wallet = createVault(path.join(app.getPath("userData"), "wallet-45780"), createTransfers(),
+    async quote => {
+      transferDialog = true;
+      try {
+      const answer = await dialog.showMessageBox(win, {
+        type: "question", title: "Confirm XRC transfer", message: (quote.retryHash ? "Resubmit the same transaction for " : "Send ") + quote.amount + " XRC?",
+        detail: [
+          "RasterChain Mainnet · 45780", "From " + quote.from, "To " + quote.to,
+          "Maximum fee " + quote.fee + " XRC", "Maximum total " + quote.total + " XRC",
+          "Nonce " + quote.nonce, ...(quote.retryHash ? ["Original hash " + quote.retryHash] : [])
+        ].join("\n\n"),
+        buttons: ["Cancel", quote.retryHash ? "Resubmit same transaction" : "Sign and send"], defaultId: 0, cancelId: 0, noLink: true
+      });
+      return answer.response === 1 && !quitting && !web.isDestroyed();
+      } finally { transferDialog=false; }
+    }, {
+      locked: () => { if (!web.isDestroyed()) web.send("raster:locked"); },
+      copy: address => clipboard.writeText(address),
+      history: address => shell.openExternal("https://explorer.rasterchain.org/#/address/" + address),
+      explorer: hash => shell.openExternal("https://explorer.rasterchain.org/#/tx/" + hash)
+    });
+  function lockWallet() {
+    wallet.lock();
+    if (!web.isDestroyed()) web.send("raster:locked");
+  }
+  let installing = false, walletCalls = 0;
+  let kind = process.execPath === "/opt/rasterchain-desktop/RasterChain" ? "linux" : "portable";
+  if (windows) {
+    try {
+      const marker = path.join(path.dirname(process.execPath),"desktop-installed.txt");
+      if (fs.readFileSync(marker,"utf8")==="nsis") kind="windows";
+    } catch {}
+  }
+  const updates = createUpdates({
+    dir:app.getPath("userData"), current:profile.version, kind,
+    releases:()=>shell.openExternal(releasesURL),
+    async install(file,version,recheck) {
+      if (walletCalls || confirming || inventory || quitting || interrupted || web.isDestroyed()) return false;
+      installing=true;
+      try {
+        const result=await dialog.showMessageBox(win,{
+          type:"question", title:"Update RasterChain Desktop",
+          message:"Install Desktop "+version+"?",
+          detail:"Desktop will lock the wallet, stop the node and any mining, then close. Complete the update in your system installer and reopen Desktop. Mining will stay off.",
+          buttons:["Cancel","Close and install"], defaultId:0,cancelId:0,noLink:true
+        });
+        if (result.response!==1 || quitting || web.isDestroyed()) return false;
+        lockWallet();
+        if (active && (await stop()).state!=="stopped") throw Error();
+        await recheck();
+        if (quitting || interrupted || web.isDestroyed()) return false;
+        if (kind==="windows") {
+          await new Promise((resolve,reject)=>{
+            const child=spawn(file,["/WAITPID="+process.pid],{shell:false,detached:true,stdio:"ignore"});
+            child.once("error",reject);
+            child.once("spawn",()=>{child.unref();resolve();});
+          });
+        } else if (kind==="linux") {
+          if (await shell.openPath(file)) throw Error();
+        } else throw Error();
+        app.quit();
+        return true;
+      } finally { installing=false; }
+    }
+  });
+  if (app.isPackaged) updates.start();
+  app.on("before-quit",updates.close);
+  powerMonitor.on("lock-screen", lockWallet);
+  powerMonitor.on("suspend", lockWallet);
+  const settings=createSettings({app,win,Menu,Tray,kind,lock:lockWallet,
+    timeout:minutes=>wallet.setTimeoutMinutes?.(minutes),quitting:()=>quitting,
+    confirming:()=>transferDialog || confirming || installing,platform:process.platform,env:process.env,
+    exe:process.execPath,icon:path.join(process.resourcesPath,"mark.png")});
+  web.on("before-input-event",(_event,input)=>{if(input.type==="keyDown") wallet.activity?.();});
+  web.on("did-start-loading", wallet.lock);
+  web.on("destroyed", wallet.lock);
+  app.on("before-quit", wallet.lock);
+  web.setWindowOpenHandler(() => ({action: "deny"}));
+  for (const name of ["will-navigate", "will-redirect", "will-attach-webview"]) {
+    web.on(name, event => event.preventDefault());
+  }
+  web.on("render-process-gone", () => { interrupted = true; diagnostics.record("renderer-gone"); app.quit(); });
+  for (const [name, action] of Object.entries({
+    status: async () => ({...await readStatus(),updatePhase:(await updates.action("status")).phase}), start, stop, devices, lookup,
+    settings: request=>settings.action(request?.action,request?.value),
+    activity: ()=>{ if(win.isFocused()) wallet.activity?.(); },
+    updates: action => updates.action(action),
+    wallet: async request => {
+      walletCalls++;
+      try { return await wallet.invoke(request.action, request.input); }
+      finally { walletCalls--; }
+    },
+    explorer: () => shell.openExternal("https://explorer.rasterchain.org/")
+  })) {
+    ipcMain.handle("raster:" + name, (event, options) => {
+      if (quitting || web.isDestroyed() || event.sender !== web ||
+          event.senderFrame !== web.mainFrame || event.senderFrame.url !== index) {
+        throw new Error("Untrusted launcher request.");
+      }
+      if (installing && !["status","updates"].includes(name)) throw Error("Update in progress.");
+      return action(options);
+    });
+  }
+  win.once("ready-to-show", () => settings.ready(process.argv?.includes("--background")));
+  return win.loadURL(index);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  if (!windows) {
+    process.once("SIGINT", () => app.quit());
+    process.once("SIGTERM", () => app.quit());
+  }
+  app.on("second-instance", () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+  });
+  app.on("before-quit", event => {
+    inventory?.kill();
+    if (!active) return;
+    event.preventDefault();
+    if (quitting) return;
+    quitting = true;
+    if (win && !win.isDestroyed()) win.hide();
+    stop().then(() => app.quit());
+  });
+  app.on("window-all-closed", () => app.quit());
+  app.whenReady().then(show).catch(() => {
+    dialog.showErrorBox("RasterChain", "Unable to open the bundled desktop interface.");
+    app.quit();
+  });
+}
