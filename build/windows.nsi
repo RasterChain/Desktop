@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 Name "RasterChain Desktop"
-OutFile "RasterChain-Desktop-Setup-1.0.2-x64.exe"
+OutFile "RasterChain-Desktop-Setup-1.0.3-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\RasterChain"
 SetCompressor /SOLID zlib
@@ -62,7 +62,7 @@ Section "RasterChain" SEC_APP
   CreateShortcut "$SMPROGRAMS\RasterChain.lnk" "$INSTDIR\RasterChain.exe"
   CreateShortcut "$DESKTOP\RasterChain.lnk" "$INSTDIR\RasterChain.exe"
   WriteRegStr HKCU "${APPKEY}" "DisplayName" "RasterChain Desktop"
-  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "1.0.2"
+  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "1.0.3"
   WriteRegStr HKCU "${APPKEY}" "Publisher" "RasterChain"
   WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\RasterChain.exe"
   WriteRegStr HKCU "${APPKEY}" "InstallLocation" "$INSTDIR"
