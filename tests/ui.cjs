@@ -772,10 +772,15 @@ async function walletSmoke(context, viewport, captures) {
   await tab("mining");
   assert.equal(await item("mode").inputValue(),"pool");
   await item("mode").selectOption("solo");
+  assert.equal(await item("report-mining").isChecked(),false);
+  assert.match(await item("report-details").textContent(),/explorer\.rasterchain\.org/);
+  await item("report-mining").check();
+  assert.equal(await item("report-mining").isChecked(),true);
   const previousCalls = await page.evaluate(() => window.rendererFixture.calls);
   await page.reload();
   await tab("mining");
   assert.equal(await item("mode").inputValue(),"solo");
+  assert.equal(await item("report-mining").isChecked(),false);
   await item("mode").selectOption("pool");
   await checkLayout(page, viewport);
   await updatesSmoke(page, viewport, captures);

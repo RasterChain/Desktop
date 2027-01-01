@@ -13,18 +13,18 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 BUILD = Path(__file__).resolve().parent
 ROOT = BUILD.parent
 ELECTRON = "45.8.3"
-CORE_VERSION = "1.0.3"
+CORE_VERSION = "1.0.4"
 BUDGET = 60_000_000
 TARGETS = {
     "linux": (
         "RasterChain", "linux-x64",
-        "5eb58f508d0de1497a27fd7681550c0f516a67dfa0c8d7e95c5323da88123296",
+        "8deac2773a4eb7b89f50d006fcba30b0561925d0f6704f0605f4c2bbba7e6cc0",
         "274b637d90afc70e027efac2423161769b4ccc953c3af248d0287af6e6fe5d4c",
         15_235_112,
     ),
     "windows": (
         "RasterChain.exe", "win32-x64",
-        "a24c3c3d3e2d2cf88d28ce8ef2d48ced713a18d41816df3bc0e54c99014e3be4",
+        "a842ce3e31f384fe4f3dc869640fdf7a703b3a627dc320891fa332c516d81df1",
         "ecd177071a451c969516cc945187ea1c9dcd5c95804c852081e8d36a994c7600",
         15_701_282,
     ),

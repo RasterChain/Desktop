@@ -145,6 +145,11 @@
           <div id="cards"><p>Detect your GPUs and choose the devices to use.</p></div><p id="mineHint"></p>
         </article>
       </div>
+      <article id="mining-reports">
+        <label class="inline"><input id="report-mining" type="checkbox" autocomplete="off" aria-describedby="report-details">Share mining statistics for this run</label>
+        <p id="report-details">About once a minute, the miner sends aggregate attempts, expected and found strong results, mining mode, chain ID, reporting interval, sequence number and a random ID for this run to explorer.rasterchain.org. Figures are self-reported. No wallet address or device IDs are sent. The service sees your IP address.</p>
+        <p id="report-active" role="status" hidden></p>
+      </article>
       <article id="mining-history"><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h12"/></svg></i><h2>Mining history</h2><button class="history" id="clear-sessions" hidden>Clear history</button></div>
         <p id="sessions-help">Recent sessions on this device. Check the explorer for credited rewards.</p>
         <div id="sessions"></div>

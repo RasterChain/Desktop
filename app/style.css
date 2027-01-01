@@ -305,3 +305,8 @@ section>article,.wallet-locked article{margin-top:1.25rem}
   .utility-option{flex-wrap:wrap}
   #logs #output{padding:1rem}
 }
+#mining-reports{gap:.5rem}
+#mining-reports label{cursor:pointer;font-weight:750}
+#mining-reports input{margin:0;flex:none}
+#report-details{font-size:.87rem;overflow-wrap:anywhere}
+#report-active{font-weight:750;color:var(--mint)}

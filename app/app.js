@@ -8,6 +8,8 @@ let actionError = '';
 const viewStack=[];
 let returning=false;
 let priorClientState;
+let currentMiningSession=false;
+get('report-mining').checked=false;
 let explorerPhase;
 let explorerRevision = 0;
 let explorerLoading = false;
@@ -65,6 +67,11 @@ function paint(state) {
   }
   const active = ['starting','running','stopping'].includes(state.state);
   const mining = active && state.mode === 'mine';
+  if (mining) get('report-mining').checked=state.reportMining===true;
+  else if (currentMiningSession) get('report-mining').checked=false;
+  currentMiningSession=mining;
+  get('report-active').hidden=!mining;
+  get('report-active').textContent=mining?(state.reportMining?'Sharing enabled. Stop mining to end this run.':'Sharing is off for this run.'):'';
   const running = state.state === 'running';
   get('status').textContent = running ? (mining ? state.phase || 'Starting miner' : 'Node running') :
     ({starting:'Starting…',stopping:'Stopping…',stopped:'Stopped',error:'Client error'})[state.state];
@@ -144,8 +151,10 @@ function start(mode) {
   const gpus = [...document.querySelectorAll('#cards input:checked:not(:disabled)')].map(input=>input.value);
   const peer = get('peer').value.trim();
   const beneficiary = get('beneficiary').value.trim();
+  const reportMining=mode==='mine' && get('report-mining').checked;
+  get('report-mining').checked=false;
   return act(async()=>{
-    const result = await api.start({mode,peer,beneficiary,gpus,cutoff:Number(get('cutoff').value),pool:get('mode').value==='pool'});
+    const result = await api.start({mode,peer,beneficiary,gpus,reportMining,cutoff:Number(get('cutoff').value),pool:get('mode').value==='pool'});
     if (result.canceled) return;
     if (!result.error) {
       notice('');

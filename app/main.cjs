@@ -134,6 +134,7 @@ function argumentsFor(options, dir) {
   }
   args.push("--beneficiary", beneficiary, "--gpu", ids.join(","), "--cutoff", String(cutoff));
   args.push(pool ? "--pool" : "--pool=false");
+  if (options.reportMining === true) args.push("--report-mining");
   return args;
 }
 
@@ -180,14 +181,15 @@ async function start(options) {
         type: "question", title: "Confirm mining payout", message: "Start mining on RasterChain Mainnet 45780?",
         detail: [options.pool ? "RasterPool" : "Solo", "Payout to " + address,
           "Selected GPUs", ...options.gpus, "Sampled cutoff " + options.cutoff + " °C",
-          "Check the full address. Mining consumes electricity and generates heat."].join("\n"),
+          "Check the full address. Mining consumes electricity and generates heat.",
+          options.reportMining === true ? "Share mining statistics for this run. About once a minute, the miner sends aggregate attempts, expected and found strong results, mining mode, chain ID, reporting interval, sequence number and a random ID for this run to explorer.rasterchain.org. Figures are self-reported. No wallet address or device IDs are sent. The service sees your IP address." : "Mining statistics sharing is off."].join("\n"),
         buttons: ["Cancel", "Start mining"], defaultId: 0, cancelId: 0, noLink: true
       });
       if (response !== 1 || quitting || win.isDestroyed()) return {...status, canceled: true};
     } finally { confirming = false; }
   }
   const kind = options.mode === "mine" ? "miner" : "node";
-  Object.assign(status, {health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
+  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
   let proc;
   try {
     verifyCore();
@@ -197,6 +199,7 @@ async function start(options) {
       stdio: ["pipe", "ignore", "pipe"]});
   } catch {
     status.state = "error";
+    status.reportMining = false;
     diagnostics.record(kind + "-error");
     status.error = "Could not verify or start the bundled client. Check the extracted files and data directory.";
     return status;
@@ -221,6 +224,7 @@ async function start(options) {
     if (active === run) {
       logLine(run, partial);
       active = null;
+      status.reportMining = false;
       if (kind === "miner") historyStore.finish(run.forced ? "forced" : run.stopping && code === 0 ? "stopped" : "error");
       status.health = null;
       diagnostics.record(kind + (run.stopping && code === 0 && !run.forced ? "-stop" : "-error"));
