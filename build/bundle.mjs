@@ -23,7 +23,7 @@ await build({
   outfile:join(source,"main.cjs"), bundle:true, platform:"node", format:"cjs",
   target:"node22", external:["electron","./package.json"], sourcemap:false, minify:true
 });
-const appFiles = ["app.js", "index.html", "main.cjs", "manrope.woff2", "mark.svg", "package.json", "preload.cjs", "style.css", "wallet.js"];
+const appFiles = ["app.js", "index.html", "main.cjs", "manrope.woff2", "mark.svg", "package.json", "preload.cjs", "style.css", "wallet-logo.svg", "wallet.js", "waves.svg"];
 assert.deepEqual(readdirSync(source).sort(), appFiles);
 const archive = join(resources, "app.asar");
 await createPackage(source, archive);

@@ -21,7 +21,7 @@ Run `node --test tests/wallet.cjs tests/*.test.cjs tests/ui.cjs` on Linux with C
 
 ## Prepare the package inputs
 
-Use the GPU executable from the [v1.0.2 node release](https://github.com/RasterChain/RasterChain/releases/tag/v1.0.2). This version supports the desktop shutdown pipe and GPU temperature diagnostics. The Desktop and command-line clients are versioned independently. Use the exact core hashes pinned in the packaging script. You can also extract the matching core from the official Desktop ZIP under `resources/rasterchain-core` (Linux) or `resources/rasterchain-core.exe` (Windows). Copy it to the input path shown below.
+Use the GPU executable from the [v1.0.3 node release](https://github.com/RasterChain/RasterChain/releases/tag/v1.0.3). This version supports the desktop shutdown pipe and GPU temperature diagnostics. The Desktop and command-line clients are versioned independently. Use the exact core hashes pinned in the packaging script. You can also extract the matching core from the official Desktop ZIP under `resources/rasterchain-core` (Linux) or `resources/rasterchain-core.exe` (Windows). Copy it to the input path shown below.
 
 Keep the [Electron 45.8.3 archive](https://github.com/electron/electron/releases/tag/v45.8.3) compressed. The packager requires the pinned platform-specific SHA-256 values in `build/package_gui.py`.
 

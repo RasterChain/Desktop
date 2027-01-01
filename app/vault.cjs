@@ -4,7 +4,6 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const deriveKey = require("node:util").promisify(crypto.scrypt);
-const {HDNodeWallet, Mnemonic, Wallet} = require("ethers");
 
 const accountPath = "m/44'/60'/0'/0";
 const format = "RasterChain-Desktop-45780-v1";
@@ -85,6 +84,7 @@ function createVault(directory, transfers, confirm, utilities = {}) {
   }
 
   function parse(secret) {
+    const {HDNodeWallet, Mnemonic, Wallet} = require("ethers");
     if (typeof secret !== "string" || secret.length > 512) throw Error("Invalid wallet backup.");
     const value = secret.trim().replace(/\s+/g," ");
     try {
@@ -234,7 +234,7 @@ function createVault(directory, transfers, confirm, utilities = {}) {
         }
         ensureCurrent(token);
         challenge = null;
-        generated = Mnemonic.fromEntropy(crypto.randomBytes(16)).phrase;
+        generated = require("ethers").Mnemonic.fromEntropy(crypto.randomBytes(16)).phrase;
         touch();
         return generated;
       }
@@ -340,7 +340,7 @@ function createVault(directory, transfers, confirm, utilities = {}) {
       quote = {id, details};
       touch();
       const {to,amount,fee,total,nonce,chainId} = details;
-      return {id,from,to,amount,fee,total,nonce:String(nonce),chainId:String(chainId)};
+      return {id,from,to,amount,fee,total,expires:details.expires,nonce:String(nonce),chainId:String(chainId)};
     }
     if (action === "send" || action === "retry") {
       let details;
@@ -362,6 +362,7 @@ function createVault(directory, transfers, confirm, utilities = {}) {
       } else details = quote.details;
       const record = await decrypt(input.password);
       ensureCurrent(token);
+      const {HDNodeWallet, Wallet} = require("ethers");
       const wallet = record.hd ? HDNodeWallet.fromPhrase(record.secret,"",accountPath+"/"+view.index) : new Wallet(record.secret);
       if (wallet.address !== from) throw Error("Wallet has changed. Lock and unlock again.");
       if (!await confirm(details)) throw Error("Transfer canceled.");
@@ -390,6 +391,11 @@ function createVault(directory, transfers, confirm, utilities = {}) {
   async function invoke(action, input = {}) {
     if (action === "lock") { lock(); return state(); }
     if (action === "state") return state();
+    if (action === "discardReview" && !busy) { quote=null; return true; }
+    if (action === "revealBackup" && !busy) {
+      if (!generated || !challenge) throw Error("Backup confirmation expired. Start wallet setup again.");
+      return generated;
+    }
     if (busy) throw Error("Another wallet action is in progress.");
     busy = true;
     const token = generation;

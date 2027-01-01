@@ -11,18 +11,18 @@ Manage XRC, run an archive node and explore RasterChain Mainnet from one app for
 | Explorer | Look up blocks, included transactions and addresses on your own node. |
 | Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
 
-Desktop v1.0.0 connects to Mainnet 45780 and includes the [RasterChain v1.0.2 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers.
+Desktop v1.0.2 connects to Mainnet 45780 and includes the [RasterChain v1.0.3 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
 
 > **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
 
 ## Install
 
-**Windows** — Download `RasterChain-Desktop-Setup-1.0.0-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+**Windows** — Download `RasterChain-Desktop-Setup-1.0.2-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
 
-**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.0_amd64.deb`, then open a terminal in the download folder and run the following command.
+**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.2_amd64.deb`, then open a terminal in the download folder and run the following command.
 
 ```sh
-sudo apt install ./rasterchain-desktop_1.0.0_amd64.deb
+sudo apt install ./rasterchain-desktop_1.0.2_amd64.deb
 ```
 
 Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
@@ -62,6 +62,10 @@ The profile is normally under `%APPDATA%/RasterChain` on Windows and `~/.config/
 
 The app uses a dedicated data folder and local RPC on port 18545. You can stop a running node from the Node tab. Quitting Desktop stops the client. With background mode enabled, closing the window keeps the client running in the tray.
 
+## Exploring the chain
+
+The built-in explorer reads your local node. Search by block number, block hash, transaction hash or address. Back or Escape returns to the previous result. Close details to return to recent blocks. Confirmations can reverse. Recent account activity is a bounded sample of up to eight blocks and sixteen transactions. For broader history, open the web explorer. That shares the selected public query with the explorer.
+
 ## Start mining
 
 You need an NVIDIA GPU, the vendor driver with OpenCL and working temperature readings. The first dataset requires about 2 GiB plus driver and application overhead.
@@ -71,6 +75,8 @@ You need an NVIDIA GPU, the vendor driver with OpenCL and working temperature re
 3. **RasterPool** is selected by default. Participants share strong rewards according to eligible work. Select **Solo** to keep the full strong reward on blocks you win. Desktop remembers your selection. Confirm the reward mode before starting.
 4. Choose **Detect devices**, select one or more GPUs and set the temperature cutoff. The maximum supported cutoff is 84 °C.
 5. Choose **Start mining** and verify the recipient, mode, devices and sampled cutoff before confirming. The client waits for a synchronized peer and builds the dataset on first use. Check **Logs** for progress. A running process alone does not confirm accepted work.
+
+Mining history keeps the last 50 client sessions on this device, including the public payout address, mode, device count, cutoff and start and end times when available. A session does not prove work was accepted. View rewards opens the public explorer for that address. Clear history removes completed sessions only.
 
 Use **Stop mining** to end the session. A stale initial temperature sample triggers one fresh query. If mining stops, check the named GPU and the reported fault, then explicitly restart after resolving it. Mining consumes electricity and generates heat. Hardware and installer behavior still need independent qualification.
 
