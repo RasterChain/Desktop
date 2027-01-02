@@ -24,13 +24,13 @@
     <label class="theme">Appearance<select id="theme"><option>Dark</option><option>Light</option><option>Cozy</option><option>Ash</option></select></label>
   </aside>
   <main>
-    <header><button class="return" id="page-back" type="button" hidden>← Back</button><span>Mainnet &nbsp; / &nbsp; 45780</span><strong id="status" role="status">Starting interface…</strong></header>
-    <p id="recovery" role="status" hidden></p>
-    <div id="notice" role="alert" hidden></div>
+    <header><button class="return" id="page-back" type="button" hidden>← Back</button><span>Mainnet</span><strong id="status" role="status">Starting interface…</strong></header>
+    <div class="dismissible"><p id="recovery" role="status" hidden></p><button type="button" id="recovery-dismiss" aria-label="Dismiss recovery notice" title="Dismiss">×</button></div>
+    <div class="dismissible"><div id="notice" role="alert" hidden></div><button type="button" id="notice-dismiss" aria-label="Dismiss notification" title="Dismiss">×</button></div>
     <section id="wallet" aria-labelledby="wallet-title">
       <div class="heading"><h1 id="wallet-title">Wallet</h1><span class="safe" id="w-status">Checking wallet</span><button class="lock" type="button" id="w-lock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg> Lock wallet</button></div>
-      <div id="w-error" class="wallet-message error" role="alert" hidden></div>
-      <div id="w-message" class="wallet-message" role="status" hidden></div>
+      <div class="dismissible"><div id="w-error" class="wallet-message error" role="alert" hidden></div><button type="button" id="w-error-dismiss" aria-label="Dismiss wallet error" title="Dismiss">×</button></div>
+      <div class="dismissible"><div id="w-message" class="wallet-message" role="status" hidden></div><button type="button" id="w-message-dismiss" aria-label="Dismiss wallet message" title="Dismiss">×</button></div>
       <div id="w-boot" class="card"><p>Opening the local wallet interface…</p></div>
       <div id="w-welcome" hidden>
         <div class="vault"><div class="symbol"><img src="wallet-logo.svg" alt=""></div><div class="money"><div class="tag">RasterChain Wallet</div><div class="amount">Your XRC wallet</div><div class="stamp">Create a new wallet or restore an existing one.</div></div></div>
@@ -120,6 +120,7 @@
     <section id="node" hidden>
       <div class="heading"><h1>Local node</h1><button class="primary" id="start">Start node</button><button class="stop" hidden>Stop node</button></div>
       <div class="vault"><div class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></div><div class="money"><div class="tag">Local block height</div><div class="amount"><span id="height">—</span></div><div class="stamp"><span id="hint">Start the local node to sync with RasterChain.</span></div></div></div>
+      <p id="node-progress" hidden></p>
       <div class="columns">
         <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></i><h2>Peer connection</h2></div>
           <div class="field"><label for="peer">RasterChain peer address</label><input id="peer" maxlength="300" placeholder="RasterChain Official Archive Node" spellcheck="false" autocomplete="off"></div>
@@ -133,13 +134,24 @@
     <section id="mining" hidden>
       <div class="heading"><h1>GPU mining</h1><button id="mine" class="primary">Start mining</button><button class="stop" hidden>Stop mining</button></div>
       <div class="vault"><div class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></div><div class="money"><div class="tag">Mining status</div><div class="amount"><span id="miner-state">Not running</span></div><div class="stamp"><span id="miner-detail">Choose your payout address and devices.</span></div></div></div>
+      <article id="mining-live" hidden>
+        <dl class="mine-readings">
+          <div><dt>Total hashrate</dt><dd id="total-rate">—</dd></div>
+          <div><dt>Session time</dt><dd id="mine-elapsed">—</dd></div>
+          <div><dt id="head-label">Local / target block</dt><dd id="mine-head">—</dd></div>
+          <div><dt>Peers</dt><dd id="mine-peers">—</dd></div>
+        </dl>
+        <p id="mine-guidance"></p>
+        <div id="live-gpus"></div>
+      </article>
       <div class="columns">
         <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></i><h2>Payout and mode</h2></div>
           <div class="field"><label for="beneficiary">Payout address</label><input id="beneficiary" placeholder="Public 0x address for your rewards" maxlength="42" spellcheck="false" autocomplete="off"></div>
           <div class="pairing">
             <div class="field"><label for="mode">Reward mode</label><select id="mode"><option value="pool" selected>RasterPool</option><option value="solo">Solo</option></select></div>
-            <div class="field"><label for="cutoff">Cutoff (°C)</label><input id="cutoff" type="number" min="2" max="84" value="84"></div>
+            <div class="field"><label for="cutoff">GPU cutoff · 2–84 °C</label><input id="cutoff" type="number" min="2" max="84" step="1" inputmode="numeric" value="84" aria-describedby="cutoff-note"></div>
           </div>
+          <p id="cutoff-note" role="status">Mining stops when a temperature sample reaches the cutoff.</p>
         </article>
         <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></i><h2>NVIDIA GPUs</h2><button id="detect" class="lock">Detect devices</button></div>
           <div id="cards"><p>Detect your GPUs and choose the devices to use.</p></div><p id="mineHint"></p>

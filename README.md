@@ -11,18 +11,18 @@ Manage XRC, run an archive node and explore RasterChain Mainnet from one app for
 | Explorer | Look up blocks, included transactions and addresses on your own node. |
 | Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
 
-Desktop v1.0.4 connects to Mainnet 45780 and includes the [RasterChain v1.0.5 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
+Desktop v1.0.5 connects to Mainnet 45780 and includes the [RasterChain v1.0.6 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
 
 > **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
 
 ## Install
 
-**Windows** — Download `RasterChain-Desktop-Setup-1.0.4-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+**Windows** — Download `RasterChain-Desktop-Setup-1.0.5-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
 
-**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.4_amd64.deb`, then open a terminal in the download folder and run the following command.
+**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.5_amd64.deb`, then open a terminal in the download folder and run the following command.
 
 ```sh
-sudo apt install ./rasterchain-desktop_1.0.4_amd64.deb
+sudo apt install ./rasterchain-desktop_1.0.5_amd64.deb
 ```
 
 Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
@@ -73,6 +73,14 @@ The app uses a dedicated data folder and local RPC on port 18545. You can stop a
 ## Exploring the chain
 
 The built-in explorer reads your local node. Search by block number, block hash, transaction hash or address. Back or Escape returns to the previous result. Close details to return to recent blocks. Confirmations can reverse. Recent account activity is a bounded sample of up to eight blocks and sixteen transactions. For broader history, open the web explorer. That shares the selected public query with the explorer.
+
+## Reading sync and mining status
+
+A peer connection alone does not mean the node is synchronized. Compare the local height with the estimated target. If the node is behind and its height has not advanced for a minute, Desktop shows **No sync progress**. Check Logs and your peer connection. This observation does not stop the node or restart mining.
+
+The Mining tab shows the live session time, connected peers, local and target heights, total and per-device hashrates, temperatures and the selected cutoff. A dash means the measurement is unavailable. Mining appears only after completed work is measured. These local measurements do not enable optional reporting. Older CLIs may lack live readings.
+
+Dismiss a wallet alert with its × button or Escape. Dismissing a message never cancels a payment or clears its saved status.
 
 ## Start mining
 

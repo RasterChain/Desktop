@@ -26,7 +26,7 @@ def unpack(source, dest):
 
 def windows(work, output):
     root = work / "windows"
-    setup = work / "RasterChain-Desktop-Setup-1.0.4-x64.exe"
+    setup = work / "RasterChain-Desktop-Setup-1.0.5-x64.exe"
     subprocess.run(["convert", str(root/"resources/mark.png"), "-define",
                     "icon:auto-resize=256,128,64,48,32,16", str(work/"mark.ico")], check=True)
     remove = []
@@ -49,7 +49,7 @@ def debian(work, output):
     (root / "DEBIAN").mkdir()
     size = sum(f.stat().st_size for f in app.rglob("*") if f.is_file())
     (root / "DEBIAN/control").write_text(f"""Package: rasterchain-desktop
-Version: 1.0.4
+Version: 1.0.5
 Architecture: amd64
 Maintainer: RasterChain Project
 Section: net
@@ -77,7 +77,7 @@ StartupNotify=true
             directory.chmod(0o755)
     for f in (root/"DEBIAN/control", entries/"rasterchain-desktop.desktop"):
         f.chmod(0o644)
-    package = work/"rasterchain-desktop_1.0.4_amd64.deb"
+    package = work/"rasterchain-desktop_1.0.5_amd64.deb"
     subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "-z3", "--build", str(root), str(package)], check=True)
     package.replace(output/package.name)
 
@@ -95,7 +95,7 @@ def main():
             unpack(args.archives/f"RasterChain-Desktop-{platform}-amd64.zip", work/platform)
             package(work, output)
     checksums = []
-    for name in ("RasterChain-Desktop-Setup-1.0.4-x64.exe", "rasterchain-desktop_1.0.4_amd64.deb"):
+    for name in ("RasterChain-Desktop-Setup-1.0.5-x64.exe", "rasterchain-desktop_1.0.5_amd64.deb"):
         with (output/name).open("rb") as f:
             checksums.append(hashlib.file_digest(f, "sha256").hexdigest()+"  "+name)
     (output/"SHA256SUMS-installers").write_text("\n".join(checksums)+"\n", encoding="utf8")

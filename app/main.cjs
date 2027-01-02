@@ -61,7 +61,7 @@ app.commandLine.appendSwitch("no-proxy-server");
 app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
 
 let win, active, inventory, quitting = false;
-const status = {state: "stopped", mode: "node", height: null, logs: [], error: null};
+const status = {state: "stopped", mode: "node", height: null, mining: null, logs: [], error: null};
 
 function deviceID(value) {
   if (typeof value !== "string" || !uuid.test(value) || !/[1-9a-f]/i.test(value.slice(4))) {
@@ -191,7 +191,7 @@ async function start(options) {
     } finally { confirming = false; }
   }
   const kind = options.mode === "mine" ? "miner" : "node";
-  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
+  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, mining:null, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
   let proc;
   try {
     // Select once after approval. A later update never retargets this child.
@@ -210,7 +210,8 @@ async function start(options) {
   }
   if (kind === "miner") historyStore.start(options);
   diagnostics.record(kind + "-start");
-  const run = active = {proc, ready: false, stopping: false};
+  const run = active = {proc, ready: false, stopping: false,
+    selection:kind === "miner" ? {ids:options.gpus.map(deviceID),cutoff:options.cutoff} : null};
   proc.stdin?.on("error", () => {
     if (active === run && !run.stopping) status.error = "The client control pipe closed unexpectedly.";
   });
@@ -228,6 +229,7 @@ async function start(options) {
     if (active === run) {
       logLine(run, partial);
       active = null;
+      status.mining = null;
       status.reportMining = false;
       if (kind === "miner") historyStore.finish(run.forced ? "forced" : run.stopping && code === 0 ? "stopped" : "error");
       status.health = null;
@@ -260,7 +262,7 @@ async function stop() {
   if (!run) return status;
   if (!run.stopping) {
     run.stopping = true;
-    Object.assign(status, {state: "stopping", error: null});
+    Object.assign(status, {state: "stopping", error: null, mining: null});
     // The core stops on a single control byte or EOF. Send both so shutdown
     // does not depend on when the OS releases its final pipe handle.
     run.proc.stdin?.end(Buffer.from([1]));
@@ -276,32 +278,60 @@ async function stop() {
   return status;
 }
 
-function localView(run) {
+function localRPC(run,method,params) {
   const valid = () => run && active === run && run.ready && !run.stopping;
-  return require("./chain-view.cjs").createChainView((method, params) => new Promise((resolve, reject) => {
+  const telemetry = method === "xrc_miningStatus";
+  return new Promise((resolve, reject) => {
     if (!valid()) return reject(Error());
     const body = JSON.stringify({jsonrpc:"2.0", id:1, method, params});
     const request = http.request({host:"127.0.0.1", port:rpcPort, method:"POST", agent:false,
       headers:{"Content-Type":"application/json", "Content-Length":Buffer.byteLength(body)},
-      signal:AbortSignal.timeout(3000)}, response => {
+      signal:AbortSignal.timeout(telemetry ? 1500 : 3000)}, response => {
       let text = "";
       response.on("error", reject);
       response.setEncoding("utf8").on("data", chunk => {
         text += chunk;
-        if (text.length > 524288) response.destroy(Error());
+        if (text.length > (telemetry ? 32768 : 524288)) response.destroy(Error());
       });
       response.on("end", () => {
         try {
           const row = JSON.parse(text);
-          if (!valid() || response.statusCode !== 200 || row.jsonrpc !== "2.0" || row.id !== 1 ||
-              row.error || !Object.hasOwn(row,"result")) throw Error();
+          if (!valid() || response.statusCode !== 200 || row.jsonrpc !== "2.0" || row.id !== 1) throw Error();
+          if (telemetry && row.error?.code === -32601) run.noTelemetry = true;
+          if (row.error || !Object.hasOwn(row,"result")) throw Error();
           resolve(row.result);
         } catch { reject(Error()); }
       });
     });
     request.on("error", reject);
     request.end(body);
-  }));
+  });
+}
+
+function localView(run) {
+  return require("./chain-view.cjs").createChainView((method,params)=>localRPC(run,method,params));
+}
+
+// Display only. Never persist device samples or use them to control the miner.
+async function miningSample(run) {
+  if (!run.selection || run.noTelemetry) return null;
+  const {ids,cutoff} = run.selection;
+  const sample = await localRPC(run,"xrc_miningStatus",[]);
+  const rate = n => n === null || (Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER);
+  if (!["waiting","preparing","mining","paused"].includes(sample?.phase) ||
+      !Number.isSafeInteger(sample.elapsedSeconds) || sample.elapsedSeconds < 0 ||
+      !rate(sample.hashesPerSecond) || !Array.isArray(sample.devices) || sample.devices.length !== ids.length) return null;
+  const devices = new Map();
+  for (const item of sample.devices) {
+    const id = deviceID(item.id);
+    const {state,temperatureC,hashesPerSecond} = item;
+    if (!ids.includes(id) || devices.has(id) || !["waiting","preparing","mining","paused","unavailable"].includes(state) ||
+        !rate(hashesPerSecond) || (temperatureC !== null &&
+          (!Number.isInteger(temperatureC) || temperatureC < 1 || temperatureC > 125))) return null;
+    devices.set(id,{id,state,temperatureC,hashesPerSecond});
+  }
+  return {phase:sample.phase,devices:ids.map(id=>devices.get(id)),hashesPerSecond:sample.hashesPerSecond,
+    elapsedSeconds:sample.elapsedSeconds,cutoff};
 }
 
 async function lookup(query) {
@@ -316,10 +346,14 @@ async function lookup(query) {
 async function readStatus() {
   const run = active;
   if (run?.ready && !run.stopping) {
-    run.poll ??= localView(run).health().catch(() => null).finally(() => { run.poll = null; });
-    const health = await run.poll;
+    run.poll ??= Promise.all([
+      localView(run).health().catch(() => null),
+      miningSample(run).catch(() => null)
+    ]).finally(() => { run.poll = null; });
+    const [health,mining] = await run.poll;
     if (run === active && !run.stopping) {
       status.health = health;
+      status.mining = health ? mining : null;
       status.height = health?.height ?? null;
       status.error = health ? null : "Waiting for verified local mainnet data on port 18545.";
       status.state = health ? "running" : "starting";

@@ -51,9 +51,125 @@ function rasterMessage(error, fallback = '') {
 }
 window.rasterMessage = rasterMessage;
 
-function notice(message) {
-  get('notice').hidden = !message;
-  get('notice').textContent = message || '';
+const dismissedBanners = new Map();
+function banner(id, text) {
+  if (text !== dismissedBanners.get(id)) dismissedBanners.delete(id);
+  const element = get(id);
+  element.hidden = !text || dismissedBanners.has(id);
+  if (element.textContent !== text) element.textContent = text;
+}
+for (const id of ['notice','recovery']) {
+  get(id+'-dismiss').onclick = () => {
+    dismissedBanners.set(id,get(id).textContent);
+    get(id).hidden = true;
+    document.querySelector('[data-view][aria-current]')?.focus({preventScroll:true});
+  };
+}
+function notice(message) { banner('notice',message || ''); }
+
+// Presentation only. A moving peer target is not evidence of local import.
+let progress;
+function syncState(state) {
+  const h=state.health;
+  let detail='', phase='';
+  const sample=state.mining;
+  if (state.state!=='running' || !h) {
+    progress=null;
+  } else if (h.peers==='0' || h.state==='offline') {
+    progress=null;
+    phase='Waiting for peer';
+    detail='No peers connected. Check your connection and peer address in Node.';
+  } else if (h.state==='syncing') {
+    const now=performance.now();
+    const height=BigInt(h.height);
+    if (!progress || height>progress.height) progress={height,at:now};
+    const seconds=Math.floor((now-progress.at)/1000);
+    const gap=h.target==null ? 0n : BigInt(h.target)-height;
+    const lag=gap>0n ? gap.toLocaleString('en-US')+' blocks behind the estimated target. ' : '';
+    if (seconds>=60 && gap>0n) {
+      phase='No sync progress';
+      detail=lag+'Local height has not advanced for '+Math.floor(seconds/60)+' min. Check Logs and your peer connection.';
+    } else {
+      phase='Synchronizing';
+      detail=lag+(seconds<5?'Checking block progress.':'No new local height for '+seconds+'s.');
+    }
+  } else {
+    progress=null;
+    if (h.state==='stale') detail='Local blocks are out of date. Check the peer connection and Logs.';
+  }
+  get('node-progress').hidden=!detail;
+  updateText('node-progress',detail);
+  if (phase==='No sync progress') updateText('status',phase);
+  if (state.mode!=='mine' || state.state!=='running') return;
+  if (!phase) {
+    if (sample?.phase==='paused') phase='Paused';
+    else if (sample?.phase==='preparing' || (!sample && state.phase==='Preparing GPUs')) phase='Preparing GPUs';
+    else if (sample?.phase==='mining' && sample.hashesPerSecond>0) phase='Mining';
+    else if (sample?.phase==='waiting' || state.phase==='Waiting for peer' && !sample) phase='Waiting for synchronized peer';
+    else phase='Checking miner';
+  }
+  const advice={
+    'Waiting for synchronized peer':'A peer is connected. Mining needs a peer that agrees with the local head.',
+    'Preparing GPUs':'Building the dataset. Mining starts after the first completed work.',
+    'Checking miner':'No completed work measured yet. Check Logs for startup or driver messages.',
+    'Paused':'Check Logs, device temperatures and peer status before restarting.',
+    'Mining':'Rates reflect completed work. They do not confirm a reward.'
+  };
+  updateText('status',phase);
+  updateText('mine-guidance',detail || advice[phase] || '');
+  get('status').classList.toggle('ready',phase==='Mining');
+}
+
+function rate(value) {
+  if (!Number.isFinite(value) || value<0) return '—';
+  const units=['H/s','kH/s','MH/s','GH/s','TH/s'];
+  let i=0;
+  while (value>=1000 && i<units.length-1){ value/=1000; i++; }
+  return value.toLocaleString('en-US',{maximumFractionDigits:2})+' '+units[i];
+}
+function renderMining(state) {
+  const live=state.mode==='mine' && state.state==='running';
+  const sample=live ? state.mining : null;
+  const h=live ? state.health : null;
+  get('mining-live').hidden=!live;
+  const elapsed=sample?.elapsedSeconds;
+  updateText('mine-elapsed',Number.isSafeInteger(elapsed) ?
+    [Math.floor(elapsed/3600),Math.floor(elapsed/60)%60,elapsed%60].map(n=>String(n).padStart(2,'0')).join(':') : '—');
+  updateText('total-rate',rate(sample?.hashesPerSecond));
+  updateText('head-label',h?.target==null?'Local block':'Local / target block');
+  updateText('mine-head',h ? '#'+h.height+(h.target==null?'':' / #'+h.target) : '—');
+  updateText('mine-peers',h?.peers ?? '—');
+  const rows=[];
+  const devices=sample?.devices || [];
+  for(const [index,gpu] of devices.entries()){
+    const row=document.createElement('div');
+    row.className='gpu-reading';
+    const selected=Array.from(get('cards').querySelectorAll('input')).find(x=>x.value.toLowerCase()===gpu.id.toLowerCase());
+    const name=selected?.closest('label')?.querySelector('span')?.firstChild?.textContent?.split(' · ')[0];
+    const temp=gpu.temperatureC==null ? '—' : gpu.temperatureC+' °C';
+    const fields=['GPU '+(index+1)+(name?' · '+name:''),gpu.state,rate(gpu.hashesPerSecond),temp+' / '+sample.cutoff+' °C'];
+    for(const text of fields){
+      const cell=document.createElement('span');
+      cell.textContent=text;
+      row.append(cell);
+    }
+    rows.push(row);
+  }
+  if (rows.length) {
+    const labels=document.createElement('div');
+    labels.className='gpu-reading gpu-labels';
+    for(const name of ['Device','State','Hashrate','Temp / cutoff']){
+      const cell=document.createElement('span');
+      cell.textContent=name;
+      labels.append(cell);
+    }
+    rows.unshift(labels);
+  }
+  get('live-gpus').replaceChildren(...rows);
+  if (live && !devices.length) updateText('live-gpus','Live device readings unavailable. Check for CLI updates.');
+  get('cards').hidden=live;
+  get('detect').hidden=live;
+  get('mining').classList.toggle('live-session',live);
 }
 
 function paint(state) {
@@ -88,8 +204,7 @@ function paint(state) {
     const d = state.diagnostics;
     const warning = [d.recoveredFromUncleanExit && 'Desktop closed unexpectedly. Check your latest transfer before sending again. Mining stays stopped until you restart it.',
       !d.storageAvailable && 'Desktop history could not be saved. Check available disk space.'].filter(Boolean).join(' ');
-    get('recovery').hidden = !warning;
-    get('recovery').textContent = warning;
+    banner('recovery',warning);
     get('history').textContent = d.events.slice().reverse().map(e=>new Date(e.at).toLocaleString() + '   ' + e.type.replaceAll('-', ' ')).join('\n');
   }
   get('height').textContent = state.height == null ? '—' : '#' + BigInt(state.height).toLocaleString('en-US');
@@ -110,6 +225,9 @@ function paint(state) {
   }
   get('peer').disabled = active || busy;
   for (const field of document.querySelectorAll('#mining input,#mining select,#detect')) field.disabled = mining || busy || field.dataset.blocked === 'true';
+  syncState(state);
+  renderMining(state);
+  if (mining && running) get('mineHint').textContent='The cutoff uses sampled temperatures. A dash means no current reading.';
   miningSummary();
   if (priorClientState!==state.state && !get('mining').hidden) void renderSessions();
   priorClientState=state.state;
@@ -130,6 +248,12 @@ async function refresh() {
     if (id === requestID) paint(state);
   } catch (error) {
     if (id !== requestID) return;
+    renderMining({});
+    syncState({});
+    if (current?.state==='running') updateText('hint','Local node status is unavailable. Retrying…');
+    if (currentMiningSession) updateText('miner-state','Status unavailable');
+    updateText('status','Status unavailable');
+    get('status').classList.remove('ready');
     paintExplorer('unavailable');
     notice(rasterMessage(error, 'Could not read the local node status. Try again.'));
   }
@@ -180,7 +304,40 @@ function updateEligibility() {
     input.disabled = busy || blocked;
   }
 }
-get('cutoff').oninput = updateEligibility;
+const cutoffField=get('cutoff');
+let lastCutoff=cutoffField.value;
+const cutoffExplanation=get('cutoff-note').textContent;
+function constrainCutoff(commit) {
+  const value=cutoffField.valueAsNumber;
+  let note=cutoffExplanation;
+  if (value>84){
+    cutoffField.value='84';
+    note='84 °C is the maximum. '+cutoffExplanation;
+  } else if (!cutoffField.validity.valid || !Number.isInteger(value) || value<2) {
+    if (commit) cutoffField.value=lastCutoff;
+    note=commit ? 'Restored '+lastCutoff+' °C. Use a whole number from 2 to 84.' : 'Enter a whole number from 2 to 84 °C.';
+  } else if (commit) cutoffField.value=String(value);
+  if (commit) lastCutoff=cutoffField.value;
+  get('cutoff-note').textContent=note;
+  updateEligibility();
+  miningSummary();
+}
+cutoffField.oninput=()=>constrainCutoff(false);
+cutoffField.onblur=()=>constrainCutoff(true);
+cutoffField.onkeydown=event=>{
+  if (['e','E','+','-','.'].includes(event.key)) event.preventDefault();
+};
+cutoffField.onpaste=event=>{
+  const raw=event.clipboardData?.getData('text/plain')?.trim();
+  if (!raw) return;
+  event.preventDefault();
+  if (!/^\d+$/.test(raw)) {
+    get('cutoff-note').textContent='Paste a whole number from 2 to 84 °C.';
+    return;
+  }
+  cutoffField.value=String(Math.min(Number(raw),85));
+  constrainCutoff(false);
+};
 get('detect').onclick = () => act(async()=>{
   const cards = get('cards');
   cards.replaceChildren();
@@ -529,12 +686,13 @@ function miningSummary(){
   const mode=get('mode').value==='pool'?'RasterPool':'Solo';
   const active=['starting','running','stopping'].includes(current?.state);
   const mining=active && current.mode==='mine';
-  get('mine').disabled=busy || active || !count || !valid;
+  get('mine').disabled=busy || active || !count || !valid || !cutoffField.value || !cutoffField.validity.valid;
   get('miner-state').textContent=mining ? get('status').textContent :
     active ? 'Local node running' : current?.mode==='mine' && current.state==='error' ? 'Mining stopped' :
     count && valid ? 'Ready to start' : 'Not running';
-  get('miner-detail').textContent=mode+' · '+count+(count===1?' GPU selected':' GPUs selected')+
-    ' · '+(get('cutoff').value || '—')+' °C cutoff';
+  const devices=mining ? current.mining?.devices?.length || count : count;
+  const countLabel=mining && !devices ? '' : ' · '+devices+(devices===1?' GPU selected':' GPUs selected');
+  get('miner-detail').textContent=mode+countLabel+' · '+(current?.mining?.cutoff ?? (get('cutoff').value || '—'))+' °C cutoff';
   if (!active && !busy && (!valid || !count)) get('mineHint').textContent=(!valid?'Enter a public payout address. ':'')+
     (!count?'Detect and select an eligible GPU. ':'')+'Mining uses electricity and generates heat.';
 }

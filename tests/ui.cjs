@@ -146,6 +146,9 @@ async function installFixture(context) {
             return state();
           }
           case "challenge": return values.challenge;
+          case "copy":
+            if (!unlocked) return reject(action);
+            return;
           case "revealBackup": return values.phrase;
           case "discardReview": return true;
           case "create":
@@ -563,6 +566,20 @@ async function walletSmoke(context, viewport, captures) {
   await fill("w-create-repeat", fixture.password);
   await submit("w-create");
   await textIs("w-error", "The requested words did not match. Check your backup and try again.");
+  await wordFields.first().focus();
+  await page.evaluate(()=>{
+    const event=new KeyboardEvent("keydown",{key:"Escape",cancelable:true,bubbles:true});
+    event.preventDefault();
+    document.activeElement.dispatchEvent(event);
+  });
+  await shown("w-error");
+  await capture("wallet-alert");
+  await page.keyboard.press("Escape");
+  await hidden("w-error");
+  await hidden("w-error-dismiss");
+  await capture("alert-dismissed");
+  await shown("recovery");
+  assert.equal(await wordFields.first().evaluate(field=>field===document.activeElement),true);
   assert.equal(await item("w-create").isVisible(), true);
   assert.equal(await item("w-confirm-toggle").getAttribute("aria-pressed"),"false");
   assert.deepEqual(await wordValues(), ["", "", ""]);
@@ -599,6 +616,25 @@ async function walletSmoke(context, viewport, captures) {
   await shown("w-error");
   assert.match(await item("w-error").textContent(),/payout address is locked/);
   assert.equal(await item("beneficiary").inputValue(),fixture.first);
+  await capture("dismissible-error");
+  await click("w-error-dismiss");
+  await hidden("w-error");
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"w-mine");
+  await click("w-mine");
+  await shown("w-error");
+  await page.keyboard.press("Escape");
+  await hidden("w-error");
+  await shown("w-open");
+  await click("w-copy");
+  await textIs("w-message","Address copied.");
+  await click("w-message-dismiss");
+  await hidden("w-message");
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"w-copy");
+  await click("w-copy");
+  await shown("w-message");
+  await page.keyboard.press("Escape");
+  await hidden("w-message");
+  await shown("w-open");
   await page.evaluate(()=>window.rendererFixture.activeMiner(false));
   await click("w-refresh");
   await hidden("w-error");
@@ -630,6 +666,19 @@ async function walletSmoke(context, viewport, captures) {
   await textIs("w-address","");
   await textIs("w-balance","—");
   await shown("w-error");
+  await click("w-error-dismiss");
+  await hidden("w-error");
+  await page.evaluate(()=>window.rendererFixture.failRead(true));
+  await textIs("w-status","Unavailable");
+  await hidden("w-error");
+  await hidden("w-open");
+  await page.evaluate(()=>window.rendererFixture.failRead(false));
+  await shown("w-locked");
+  await page.evaluate(()=>window.rendererFixture.failRead(true));
+  await shown("w-error");
+  await page.keyboard.press("Escape");
+  await hidden("w-error");
+  await hidden("w-open");
   await page.evaluate(()=>window.rendererFixture.failRead(false));
   await shown("w-locked");
   await unlock();
@@ -703,6 +752,11 @@ async function walletSmoke(context, viewport, captures) {
   await textIs("w-address", fixture.second);
   await shown("w-retry");
   await captureThemes("pending",true);
+  await click("w-copy");
+  await shown("w-message");
+  await click("w-message-dismiss");
+  await hidden("w-message");
+  await shown("w-retry");
   await hidden("w-status-close");
   await item("w-status-close").evaluate(button=>button.click());
   await shown("w-pending");
@@ -778,12 +832,15 @@ async function walletSmoke(context, viewport, captures) {
   assert.equal(await item("report-mining").isChecked(),true);
   const previousCalls = await page.evaluate(() => window.rendererFixture.calls);
   await page.reload();
+  await click("recovery-dismiss");
+  await hidden("recovery");
   await tab("mining");
   assert.equal(await item("mode").inputValue(),"solo");
   assert.equal(await item("report-mining").isChecked(),false);
   await item("mode").selectOption("pool");
   await checkLayout(page, viewport);
   await updatesSmoke(page, viewport, captures);
+  await hidden("recovery");
   const calls = previousCalls.concat(await page.evaluate(() => window.rendererFixture.calls));
   assert.equal(calls.includes("send"), false);
   assert.deepEqual(calls.filter(action => ["challenge", "revealBackup", "create", "wrong-challenge"].includes(action)),

@@ -316,3 +316,35 @@ section>article,.wallet-locked article{margin-top:1.25rem}
 .cli-card #cli-current{font-variant-numeric:tabular-nums;text-align:right}
 .cli-card #cli-error{padding:.65rem .8rem;border-inline-start:2px solid var(--mint);background:var(--soft);color:var(--text)}
 .cli-card #cli-check{max-width:100%;white-space:normal}
+
+/* Alerts keep their live region separate from the dismiss control. */
+.dismissible{position:relative;display:grid;margin-bottom:.9rem}
+.dismissible:has(>[hidden]){display:none}
+.dismissible>:first-child{padding-right:3.6rem!important;margin:0!important}
+.dismissible>button{position:absolute;right:.35rem;top:50%;transform:translateY(-50%);width:2.5rem;height:2.5rem;font-size:1.45rem;background:transparent}
+.dismissible>button:hover{background:var(--soft)}
+header+.dismissible:not(:has(>[hidden])),header~.dismissible:not(:has(>[hidden])){margin-top:1rem}
+#mining-live{gap:.85rem;padding:1.2rem 1.5rem}
+.mine-readings{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem;margin:0}
+.mine-readings dt{font-size:.85rem;color:var(--muted)}
+.mine-readings dd{font-weight:800;margin:.2rem 0 0;font-size:1.2rem;overflow-wrap:anywhere}
+#total-rate{color:var(--mint)}
+.mine-readings dd,.gpu-reading{font-variant-numeric:tabular-nums}
+.gpu-reading{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:.7rem;padding:.8rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.gpu-reading span:first-child{font-weight:750}
+.gpu-reading span:nth-child(2){text-transform:capitalize;color:var(--muted)}
+.gpu-reading span:nth-child(n+3){text-align:right}
+@media(max-width:980px){
+  .mine-readings,.gpu-reading{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .gpu-reading span:nth-child(2n){text-align:right}
+  .gpu-reading span:nth-child(3){text-align:left}
+}
+.gpu-labels{font-size:.84rem;color:var(--muted)}
+#mining.live-session .vault .money{padding-block:1rem}
+#mining.live-session .columns>article:nth-child(2){display:none}
+#mining.live-session .columns{grid-template-columns:minmax(0,1fr)}
+#mining.live-session .pairing{max-width:32rem}
+@media(max-width:980px){
+ .gpu-labels{display:none}
+ .gpu-reading span:last-child::before{content:"Temp / cutoff  ";color:var(--muted);font-size:.82rem}
+}

@@ -63,7 +63,7 @@ function candidateFiles() {
   const read = name => archive ? asar.extractFile(archive, name).toString() :
     fs.readFileSync(path.join(source, name), "utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version, "1.0.4");
+  assert.equal(profile.version, "1.0.5");
   if (archive) assert.match(profile.coreSha256, /^[0-9a-f]{64}$/);
   profile.coreSha256 = createHash("sha256").update(dummyBinary).digest("hex");
   return {source, read, profile, bundled: Boolean(archive)};

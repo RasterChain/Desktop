@@ -19,7 +19,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     createRequire(require.resolve("../build/package.json"))("@electron/asar").extractFile(archive,file).toString() :
     fs.readFileSync(path.join(source,file),"utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version,"1.0.4");
+  assert.equal(profile.version,"1.0.5");
   const dummy = "inert child";
   fs.writeFileSync(path.join(root,"rasterchain-core"),dummy);
   if (archive) assert.match(profile.coreSha256,/^[0-9a-f]{64}$/);
@@ -41,6 +41,30 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     BrowserWindow:class extends EventEmitter {webContents=web;isDestroyed(){return false;}loadURL(){}}
   };
   const platform = Object.assign(new EventEmitter(),{platform:"linux",resourcesPath:root,env:{}});
+  const genesis="0xa985b5600739efbcbf66ae28f0d80a99be407e1610acc463a15b3b3a9af2d5fb";
+  const rpcCalls=[];
+  let sample=null, chain="0xb2d4";
+  const fakeHTTP = {request(options,accept) {
+    const request=new EventEmitter();
+    request.end=body=>{
+      const {method,params,id}=JSON.parse(body);
+      rpcCalls.push({host:options.host,port:options.port,method,params});
+      const result={
+        eth_chainId:chain, net_peerCount:"0x2", eth_syncing:false,
+        eth_getBlockByNumber:{number:"0x0",hash:genesis,transactions:[],timestamp:"0x0",parentHash:"0x"+"0".repeat(64)},
+        xrc_miningStatus:sample
+      }[method];
+      const reply=result===undefined ? {error:{code:-32601,message:"Method not found"}} : {result};
+      setImmediate(()=>{
+        const response=Object.assign(new EventEmitter(),{statusCode:200,setEncoding(){return this;}});
+        accept(response);
+        response.emit("data",JSON.stringify({jsonrpc:"2.0",id,...reply}));
+        response.emit("end");
+      });
+    };
+    return request;
+  }};
+  const sampleCalls=()=>rpcCalls.filter(r=>r.method==="xrc_miningStatus");
   const fakeRequire = name => {
     if (name==="electron") return electron;
     if (name==="./package.json") return profile;
@@ -51,7 +75,8 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       child.stderr = Object.assign(new EventEmitter(),{setEncoding(){return this;}});
       return child;
     }};
-    if (["node:http","node:https"].includes(name)) return {request:()=>assert.fail("network access")};
+    if (name==="node:http") return fakeHTTP;
+    if (name==="node:https") return {request:()=>assert.fail("network access")};
     return local(name);
   };
   const entry = new Function("require","__dirname","process","module","exports",read("main.cjs"));
@@ -71,15 +96,56 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.equal(child,undefined);
   for (const text of ["explorer.rasterchain.org","aggregate attempts","strong results","IP address","No wallet address or device IDs","random ID"]) assert.ok(prompt.detail.includes(text));
   answer=1;
-  await invoke("start",options);
+  const second="GPU-87654321-abcd-1234-abcd-123456789abc";
+  await invoke("start",{...options,gpus:[...options.gpus,second],cutoff:78});
   assert.ok(!args.includes("--report-mining"));
   assert.ok(args.includes("--pool") && args.includes(options.beneficiary));
-  assert.equal((await invoke("stop")).state,"stopped");
+  assert.equal((await invoke("status")).mining,null);
+  assert.equal(rpcCalls.length,0);
+  child.stderr.emit("data","Local RPC ready\n");
+  const firstGPU={id:options.gpus[0],state:"mining",temperatureC:65,hashesPerSecond:12.5};
+  const secondGPU={id:second,state:"preparing",temperatureC:null,hashesPerSecond:null};
+  const valid={phase:"mining",devices:[firstGPU,secondGPU],elapsedSeconds:42,hashesPerSecond:12.5};
+  sample={...valid,cutoff:99,extra:"ignore",devices:[secondGPU,{...firstGPU,id:firstGPU.id.toUpperCase(),extra:"ignore"}]};
+  const [one,two]=await Promise.all([invoke("status"),invoke("status")]);
+  assert.deepEqual(one.mining,{...valid,cutoff:78});
+  assert.deepEqual(two.mining,one.mining);
+  assert.deepEqual(sampleCalls(),[{host:"127.0.0.1",port:18545,method:"xrc_miningStatus",params:[]}]);
+  for (const invalid of [
+    {phase:"unknown"}, {elapsedSeconds:-1}, {hashesPerSecond:-1},
+    {devices:[firstGPU]}, {devices:[firstGPU,firstGPU]},
+    {devices:[firstGPU,{...secondGPU,id:"GPU-11111111-abcd-1234-abcd-123456789abc"}]},
+    {devices:[firstGPU,{...secondGPU,state:"untrusted\ntext"}]},
+    {devices:[firstGPU,{...secondGPU,temperatureC:126}]},
+    {devices:[firstGPU,{...secondGPU,hashesPerSecond:"1"}]}
+  ]) {
+    sample={...valid,...invalid};
+    const state=await invoke("status");
+    assert.equal(state.state,"running");
+    assert.equal(state.mining,null);
+  }
+  sample=valid;
+  chain="0x1";
+  assert.equal((await invoke("status")).mining,null);
+  chain="0xb2d4";
+  assert.ok((await invoke("status")).mining);
+  const inFlight=invoke("status");
+  const stopping=invoke("stop");
+  assert.equal((await invoke("status")).mining,null);
+  assert.equal((await inFlight).mining,null);
+  assert.equal((await stopping).state,"stopped");
+  assert.equal((await invoke("status")).mining,null);
   await invoke("start",{...options,pool:false,reportMining:true});
   assert.equal(args.filter(a=>a==="--report-mining").length,1);
   assert.equal((await invoke("status")).reportMining,true);
   assert.match(prompt.detail,/^Solo\n/);
   assert.ok(args.includes("--pool=false") && !args.includes("--pool"));
+  sample=undefined; // Older CLI has no optional status method.
+  child.stderr.emit("data","Local RPC ready\n");
+  const count=sampleCalls().length;
+  assert.equal((await invoke("status")).mining,null);
+  assert.equal((await invoke("status")).state,"running");
+  assert.equal(sampleCalls().length,count+1);
   await invoke("stop");
   assert.equal((await invoke("status")).reportMining,false);
   await invoke("start",{...options,pool:true,reportMining:"true"});
@@ -87,9 +153,18 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.match(prompt.detail,/statistics sharing is off/);
   assert.match(prompt.detail,/^RasterPool\n/);
   assert.ok(args.includes("--pool") && !args.includes("--pool=false"));
+  child.stderr.emit("data","Local RPC ready\n");
+  sample={...valid,phase:"paused",devices:[{...secondGPU,id:firstGPU.id,state:"paused"}],hashesPerSecond:null};
+  assert.deepEqual((await invoke("status")).mining,{...sample,cutoff:84});
   await invoke("stop");
   await invoke("start",{mode:"node",reportMining:true});
   assert.ok(!args.includes("--report-mining"));
+  child.stderr.emit("data","Local RPC ready\n");
+  const beforeNode=sampleCalls().length;
+  const standalone=await invoke("status");
+  assert.equal(standalone.state,"running");
+  assert.equal(standalone.mining,null);
+  assert.equal(sampleCalls().length,beforeNode);
   await invoke("stop");
   const records=await invoke("sessions","list");
   assert.deepEqual(records.sessions.map(row=>row.mode),["RasterPool","Solo","RasterPool"]);
