@@ -156,7 +156,7 @@ article{display:flex;flex-direction:column;gap:1.14rem;min-width:0;border:1px so
 .pairing .plus{flex:none;padding-inline:1.05rem!important}.pairing>select{flex:1;width:0}.field input,.field select,.plus{height:3.2rem}.address{min-height:3.2rem}.head .history{font-size:.9rem}
 /* Desktop page structure and shared controls */
 aside{overflow-y:auto}
-#self-key,#node-hash,.peer-row span{overflow-wrap:anywhere;user-select:text}
+#public-enode,#node-hash,.peer-row span{overflow-wrap:anywhere;user-select:text}
 .peer-row{margin-top:.8rem;flex-wrap:wrap}
 .peer-row span{flex:1 1 15rem}
 .node-tabs{display:flex;margin-inline-start:.55rem;background:var(--soft);border-radius:.75rem;padding:.22rem}
@@ -164,7 +164,8 @@ aside{overflow-y:auto}
 .node-tabs button[aria-selected=true]{color:var(--mint);background:var(--panel);box-shadow:0 1px 4px #042c2b20}
 .mine-connection{gap:.55rem;padding-block:1.1rem}
 .share-node summary{cursor:pointer;font-weight:700}
-.share-node[open]>.field,.share-node[open]>button{margin-top:1rem}
+.share-node[open]>button{margin-top:1rem}
+#public-enode:not([hidden]){display:block;background:var(--bg);border:1px solid var(--line);border-radius:.65rem;margin-top:1rem;padding:.85rem;line-height:1.6}
 .share-node button{width:fit-content}
 #peers h2+.inline{margin-top:0}
 #peer-feedback:empty,#peer-saved:empty,#share-note:empty{display:none}

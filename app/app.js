@@ -304,12 +304,43 @@ function editPeer(action,value) {
     }
   });
 }
+const sharePanel=document.querySelector('.share-node');
+let shareSession;
+function paintShare(){
+  const n=current?.network;
+  const visible=sharePanel.open && !get('node').hidden && !get('peers').hidden && !closing;
+  const key=visible && current?.state==='running' && n?.listening && n.selfKey;
+  if(!key || shareSession?.key!==key){
+    shareSession=null;
+    updateText('public-enode','');
+    get('public-enode').hidden=true;
+    updateText('share-note',visible?'Start the node with incoming peers enabled to share it.':'');
+  }
+  if(key && !shareSession){
+    const session=shareSession={key};
+    updateText('share-note','Detecting public IPv4 address…');
+    api.peer({action:'share'}).then(enode=>{
+      if(session!==shareSession || !sharePanel.open) return;
+      if(!enode?.startsWith('enode://'+key+'@')) throw Error();
+      session.enode=enode;
+      updateText('public-enode',enode);
+      get('public-enode').hidden=false;
+      updateText('share-note','');
+      get('copy-enode').disabled=busy;
+    }).catch(()=>{
+      if(session===shareSession) updateText('share-note','Could not detect a public IPv4 address. Reopen this panel to try again.');
+    });
+  }
+  get('copy-enode').disabled=busy || !shareSession?.enode;
+}
+sharePanel.ontoggle=paintShare;
+window.addEventListener('raster-view',paintShare);
 get('copy-enode').onclick=()=>act(async()=>{
-  updateText('share-note','');
-  await api.peer({action:'copy',value:get('share-ip').value.trim()});
-  updateText('share-note','Peer address copied.');
+  const session=shareSession;
+  if(!session?.enode) return;
+  await api.peer({action:'copy',value:session.enode});
+  if(session===shareSession) updateText('share-note','Public enode copied.');
 });
-get('share-ip').oninput=()=>updateText('share-note','');
 get('add-peer').onclick=()=>editPeer('add',get('peer').value.trim());
 get('peer').onkeydown=e=>{if(e.key==='Enter') get('add-peer').click();};
 const nodeTabs=[get('overview-tab'), get('peers-tab')];
@@ -320,6 +351,7 @@ for(const tab of nodeTabs){
       item.tabIndex=item===tab?0:-1;
       get(item.getAttribute('aria-controls')).hidden=item!==tab;
     }
+    paintShare();
   };
   tab.onkeydown=event=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
@@ -348,9 +380,6 @@ function paintNetwork(state,active) {
   const options=get('connection-options');
   const anchor=document.querySelector(active?'#node details':'#node .columns');
   if(options.nextElementSibling!==anchor) anchor.before(options);
-  updateText('self-key',n?.selfKey??'—');
-  if (!n?.listening) updateText('share-note','Start the node with incoming peers enabled to copy an address.');
-  else if(get('share-note').textContent.startsWith('Start the node')) updateText('share-note','');
   const inbound=n?.peers.filter(p=>p.inbound).length;
   updateText('node-target',h?.target!=null?'#'+h.target:'—');
   updateText('node-gap',h?.target!=null?String(BigInt(h.target)>BigInt(h.height)?BigInt(h.target)-BigInt(h.height):0):'—');
@@ -380,7 +409,7 @@ function paintNetwork(state,active) {
     for(const row of rows.values()) row.remove();
   }
   for(const el of document.querySelectorAll('#peers button,#peer')) el.disabled=busy||(active&&state.state!=='running');
-  get('copy-enode').disabled=busy || state.state!=='running' || !n?.listening || !n.selfKey;
+  paintShare();
 }
 
 function paint(state) {

@@ -58,7 +58,10 @@ async function installFixture(context) {
     window.raster = {
       wallet: async () => ({exists:false, unlocked:false, accounts:[]}),
       status: async () => status,
-      peer: async request => { window.lastPeer=request; },
+      peer: async request => {
+        window.lastPeer=request;
+        if(request.action==="share") return "enode://"+"b".repeat(128)+"@192.0.2.9:30303?discport=0";
+      },
       start: async () => forbidden("start"),
       stop: async () => forbidden("stop"),
       devices: async () => [
@@ -126,8 +129,8 @@ async function exercise(context, viewport, captures) {
   assert.ok(await item("official").isChecked());
   const address="enode://"+"1".repeat(128)+"@192.0.2.1:30303";
   await page.locator(".share-node summary").click();
-  const ip=await bounds("#share-ip");
-  assert.ok((await bounds("#copy-enode")).y-ip.y-ip.height>=12);
+  assert.ok(await item("copy-enode").isDisabled());
+  assert.equal(await page.locator("#share-ip").count(),0);
   await capture("share");
   await item("official").uncheck();
   await item("peer").fill(address);
@@ -140,7 +143,15 @@ async function exercise(context, viewport, captures) {
   await page.locator("#peer-saved button").click();
   await page.locator("#peer-saved button").waitFor({state:"detached"});
   await item("official").check();
-  await setStatus({...running(),network:{listening:true,port:30303,peers:[{id:"a".repeat(64),address:"192.0.2.2:30303",inbound:true,source:"incoming",version:2,height:80,synced:true,connectedSeconds:91}]}});
+  await setStatus({...running(),network:{listening:true,port:30303,selfKey:"b".repeat(128),peers:[{id:"a".repeat(64),address:"192.0.2.2:30303",inbound:true,source:"incoming",version:2,height:80,synced:true,connectedSeconds:91}]}});
+  await page.locator(".share-node summary").click();
+  await item("public-enode").waitFor();
+  const ip=await bounds("#public-enode");
+  assert.ok((await bounds("#copy-enode")).y-ip.y-ip.height>=12);
+  await item("copy-enode").click();
+  await page.waitForFunction(()=>window.lastPeer?.action==="copy");
+  assert.equal(await page.evaluate(()=>window.lastPeer.value),await item("public-enode").textContent());
+  await capture("public-peer");
   await capture("peers");
   await page.locator("#peer-live button").click();
   await page.waitForFunction(()=>window.lastPeer?.action==="disconnect");

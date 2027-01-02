@@ -39,7 +39,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       app.emit("before-quit",{preventDefault(){prevented=true;},get defaultPrevented(){return prevented;}});
       if (!prevented) {quits++; app.emit("will-quit");}
     }});
-  let copied;
+  let copied,publicIP="0.0.0.0",lookups=0;
   const electron = {clipboard:{writeText:value=>{copied=value;}},protocol:{registerSchemesAsPrivileged(schemes){assert.equal(schemes[0].scheme,"rasterapp");}},app,Menu:{setApplicationMenu(){}},powerMonitor:new EventEmitter(),
     ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},
     dialog:{showMessageBox:async (_,options)=>{prompt=options;return {response:answer};},
@@ -111,7 +111,17 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       return child;
     }};
     if (name==="node:http") return fakeHTTP;
-    if (name==="node:https") return {request:()=>assert.fail("network access")};
+    if (name==="node:https") return {request(url,opts,callback){
+      assert.equal(url,"https://api.ipify.org/");
+      assert.equal(opts.method,"GET");
+      lookups++;
+      return Object.assign(new EventEmitter(),{end(){
+        const reply=Object.assign(new EventEmitter(),{statusCode:200,destroy(){}});
+        callback(reply);
+        reply.emit("data",Buffer.from(publicIP));
+        reply.emit("end");
+      }});
+    }};
     return local(name);
   };
   const entry = new Function("require","__dirname","process","module","exports",read("main.cjs"));
@@ -158,8 +168,17 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.deepEqual(two.mining,one.mining);
   assert.deepEqual(one.network,network);
   await assert.rejects(invoke("peer",{action:"copy",value:"127.0.0.1"}));
-  await invoke("peer",{action:"copy",value:"192.0.2.9"});
-  assert.equal(copied,"enode://"+network.selfKey+"@192.0.2.9:30303?discport=0");
+  assert.equal(lookups,0);
+  for(const invalid of ["0.0.0.0","127.0.0.1","192.168.1.1","not an IP"]) {
+    publicIP=invalid;
+    await assert.rejects(invoke("peer",{action:"share"}),/public IPv4/);
+  }
+  publicIP="15.235.162.235";
+  const shared=await invoke("peer",{action:"share"});
+  assert.equal(shared,"enode://"+network.selfKey+"@"+publicIP+":30303?discport=0");
+  await assert.rejects(invoke("peer",{action:"copy",value:shared+"x"}));
+  await invoke("peer",{action:"copy",value:shared});
+  assert.equal(copied,shared);
   await invoke("peer",{action:"add",value:address});
   await invoke("peer",{action:"remove",value:address});
   await invoke("peer",{action:"disconnect",value:network.peers[0].id});

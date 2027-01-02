@@ -147,10 +147,9 @@
     <section id="peers" role="tabpanel" aria-labelledby="peers-tab" hidden>
       <article><h2>Connected peers</h2><div id="peer-live"></div></article>
       <article><details class="share-node"><summary>Share your node</summary>
-        <p>Public node key</p><code id="self-key">—</code>
-        <p>Enter the IPv4 address other peers can reach on TCP 30303. Desktop does not look up your IP or test reachability. Share the copied address only with people you trust.</p>
-        <div class="field"><label for="share-ip">Reachable IPv4 address</label><input id="share-ip" maxlength="15" spellcheck="false" autocomplete="off"></div>
-        <button id="copy-enode">Copy peer address</button><p id="share-note" role="status"></p>
+        <p>Your public enode includes your node key, IPv4 address and TCP port. Opening this panel checks your public IPv4 with ipify. It does not test incoming connections.</p>
+        <code id="public-enode" hidden></code>
+        <button id="copy-enode" disabled>Copy</button><p id="share-note" role="status"></p>
       </details></article>
       <article><h2>Peer discovery</h2>
         <label class="inline"><input id="official" type="checkbox" autocomplete="off">Use both official RasterChain seeds</label>
