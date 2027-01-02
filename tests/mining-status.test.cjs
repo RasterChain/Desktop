@@ -60,7 +60,7 @@ async function installFixture(context) {
       status: async () => status,
       peer: async request => {
         window.lastPeer=request;
-        if(request.action==="share") return "enode://"+"b".repeat(128)+"@192.0.2.9:30303?discport=0";
+        if(request.action==="share") return "enode://"+"b".repeat(128)+"@15.235.162.235:30303?discport=0";
       },
       start: async () => forbidden("start"),
       stop: async () => forbidden("stop"),
@@ -151,6 +151,7 @@ async function exercise(context, viewport, captures) {
   await item("copy-enode").click();
   await page.waitForFunction(()=>window.lastPeer?.action==="copy");
   assert.equal(await page.evaluate(()=>window.lastPeer.value),await item("public-enode").textContent());
+  await page.evaluate(()=>window.scrollTo(0,0));
   await capture("public-peer");
   await capture("peers");
   await page.locator("#peer-live button").click();

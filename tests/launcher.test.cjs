@@ -111,7 +111,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       return child;
     }};
     if (name==="node:http") return fakeHTTP;
-    if (name==="node:https") return {request(url,opts,callback){
+    if (name==="node:https") return {Agent:require(name).Agent,request(url,opts,callback){
       assert.equal(url,"https://api.ipify.org/");
       assert.equal(opts.method,"GET");
       lookups++;
@@ -169,7 +169,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.deepEqual(one.network,network);
   await assert.rejects(invoke("peer",{action:"copy",value:"127.0.0.1"}));
   assert.equal(lookups,0);
-  for(const invalid of ["0.0.0.0","127.0.0.1","192.168.1.1","not an IP"]) {
+  for(const invalid of ["0.0.0.0","127.0.0.1","192.168.1.1","192.0.2.9","10.0.0.1","172.16.0.1","100.64.0.1","169.254.1.1","not an IP"]) {
     publicIP=invalid;
     await assert.rejects(invoke("peer",{action:"share"}),/public IPv4/);
   }
