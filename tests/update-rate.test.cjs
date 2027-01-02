@@ -8,10 +8,10 @@ const {test}=require("node:test");
 const {createUpdates,createRateGate,RateLimit,releasesURL}=require("../app/updates.cjs");
 const {createCliUpdates}=require("../app/cli-updates.cjs");
 
-function clock(){
-  let now=Date.parse("2027-01-01T12:00:00Z");
+const halfDay=12*60*60*1000;
+function clock(dir,now=Date.parse("2027-01-01T12:00:00Z")){
   const timers=new Map();
-  const gate=createRateGate({now:()=>now,setTimer(fn,delay){
+  const gate=createRateGate({dir,now:()=>now,setTimer(fn,delay){
     const handle={};timers.set(handle,{fn,at:now+delay});return handle;
   },clearTimer:handle=>timers.delete(handle)});
   return {gate,timers,async advance(ms){
@@ -28,7 +28,7 @@ async function fixture(t){
 }
 const current=()=>Response.json({tag_name:"v1.0.4",draft:false,prerelease:false,immutable:true,assets:[]});
 
-test("one quota error defers both feeds until the advertised deadline",async t=>{
+test("one quota error defers both manual checks until the advertised deadline",async t=>{
   const options=await fixture(t),time=clock(),{gate}=time,calls=[];
   const fetch=async url=>{
     calls.push(url);
@@ -43,14 +43,93 @@ test("one quota error defers both feeds until the advertised deadline",async t=>
   assert.equal(calls.length,1);
   for(const state of states)assert.match(state.message,/Retry after 2027-01-01 12:03:03 UTC/);
   await time.advance(182999);
+  await Promise.all([desktop.action("check"),cli.action("check")]);
   assert.equal(calls.length,1);
   await time.advance(1);
+  assert.equal(calls.length,1);
+  await Promise.all([desktop.action("check"),cli.action("check")]);
   assert.equal(calls.length,3);
   assert.equal(new Set(calls.slice(1)).size,2);
   assert.equal((await desktop.action("status")).phase,"current");
   assert.equal((await cli.action("status")).phase,"current");
   await Promise.all([desktop.close(),cli.close()]);
   assert.equal(time.timers.size,0);
+});
+
+test("Desktop and CLI keep separate 12-hour windows across restarts and opt-outs",async t=>{
+  const options=await fixture(t),calls=[];
+  const fetch=async url=>{calls.push(url.includes("/Desktop/")?"desktop":"cli");return current();};
+  function launch(time){
+    const config={...options,fetch,rateGate:time.gate};
+    const desktop=createUpdates(config),cli=createCliUpdates(config);
+    desktop.start();cli.start();
+    const close=()=>Promise.all([desktop.close(),cli.close()]);
+    t.after(close);
+    return {desktop,cli,close};
+  }
+  let time=clock(options.dir),services=launch(time);
+  await time.advance(14999);
+  assert.deepEqual(calls,[]);
+  await time.advance(1);
+  await time.advance(15000);
+  assert.deepEqual(calls,["desktop","cli"]);
+  const desktopAt=(await services.desktop.action("status")).checkedAt;
+  const cliAt=(await services.cli.action("status")).checkedAt;
+  await services.close();
+  time=clock(options.dir,time.gate.now());
+  services=launch(time);
+  assert.equal((await services.desktop.action("status")).checkedAt,desktopAt);
+  assert.equal((await services.cli.action("status")).checkedAt,cliAt);
+  await time.advance(halfDay-15001);
+  assert.equal(calls.length,2);
+  await time.advance(1);
+  assert.deepEqual(calls,["desktop","cli","desktop"]);
+  await services.cli.action("disable");
+  await time.advance(15000);
+  assert.equal(calls.length,3);
+  await services.desktop.action("check");
+  assert.equal(calls.length,4);
+  await services.close();
+  time=clock(options.dir,time.gate.now());
+  services=launch(time);
+  await time.advance(halfDay-1);
+  assert.equal(calls.length,4);
+  await time.advance(1);
+  assert.equal(calls.length,5);
+  assert.equal(calls.at(-1),"desktop");
+  assert.equal((await services.cli.action("status")).enabled,false);
+});
+
+test("a 429 survives restart and never causes a rapid automatic retry",async t=>{
+  const options=await fixture(t),calls=[];
+  const fetch=async url=>{
+    calls.push(url.includes("/Desktop/")?"desktop":"cli");
+    return new Response(null,{status:429,headers:{"Retry-After":"120"}});
+  };
+  let time=clock(options.dir);
+  const first=createUpdates({...options,fetch,rateGate:time.gate});
+  first.start();
+  await time.advance(15000);
+  assert.deepEqual(calls,["desktop"]);
+  await first.close();
+  time=clock(options.dir,time.gate.now());
+  const desktop=createUpdates({...options,fetch,rateGate:time.gate});
+  const cli=createCliUpdates({...options,fetch,rateGate:time.gate});
+  t.after(()=>Promise.all([desktop.close(),cli.close()]));
+  desktop.start();cli.start();
+  await time.advance(30000);
+  assert.match((await cli.action("check")).message,/Retry after 2027-01-01 12:02:15 UTC/);
+  assert.equal((await cli.action("status")).checkedAt,undefined);
+  await time.advance(89999);
+  assert.deepEqual(calls,["desktop"]);
+  await time.advance(1);
+  assert.deepEqual(calls,["desktop","cli"]);
+  await time.advance(halfDay-120001);
+  assert.equal(calls.length,2);
+  await time.advance(1);
+  assert.deepEqual(calls,["desktop","cli","desktop"]);
+  await time.advance(120000);
+  assert.deepEqual(calls,["desktop","cli","desktop","cli"]);
 });
 
 test("429 accepts HTTP dates with a bounded delay and ordinary 403 stays distinct",async()=>{

@@ -38,16 +38,65 @@ function fixture(overrides = {}) {
 
 test("health distinguishes connectivity, stale heads, syncing and unavailable diagnostics", async () => {
   const {view, head, methods} = fixture();
-  assert.deepEqual(await view.health(), {state: "connected", height: "1", peers: "2", target: null});
+  const headDetails = {headHash: hash, headTime: Number(head.timestamp)};
+  assert.deepEqual(await view.health(), {state: "connected", height: "1", peers: "2", target: null, ...headDetails});
   methods.eth_syncing = () => ({highestBlock: "0xab"});
-  assert.deepEqual(await view.health(), {state: "syncing", height: "1", peers: "2", target: "171"});
+  assert.deepEqual(await view.health(), {state: "syncing", height: "1", peers: "2", target: "171", ...headDetails});
   methods.net_peerCount = () => "0x0";
   assert.equal((await view.health()).state, "offline");
   delete methods.net_peerCount;
   delete methods.eth_syncing;
-  assert.deepEqual(await view.health(), {state: "unknown", height: "1", peers: null, target: null});
+  assert.deepEqual(await view.health(), {state: "unknown", height: "1", peers: null, target: null, ...headDetails});
   head.timestamp = "0x1";
-  assert.equal((await view.health()).state, "stale");
+  const stale = await view.health();
+  assert.equal(stale.state, "stale");
+  assert.equal(stale.headTime, 1);
+});
+
+const local = {listening: true, port: 30303, selfKey:"d".repeat(128), selfId: "c".repeat(64)};
+const outbound = {id: "b".repeat(64), address: "192.0.2.1:30303", inbound: false,
+  version: 2, height: 15000, synced: true, source: "configured", connectedSeconds: 36};
+const incoming = {id: "d".repeat(64), address: "[2001:db8::1]:32768", inbound: true,
+  version: 1, height: 14000, synced: false, source: "incoming", connectedSeconds: 12};
+
+test("peer status verifies the chain before reading and returns only validated fields", async () => {
+  const {view, calls} = fixture({
+    xrc_peerStatus: () => ({...local, peers: [{...outbound, extra: "ignored"}, incoming], extra: "ignored"})
+  });
+  assert.deepEqual(await view.peerStatus(), {...local, peers: [outbound, incoming]});
+  assert.deepEqual(calls, [["eth_chainId"], ["eth_getBlockByNumber", "0x0", false], ["xrc_peerStatus"]]);
+  const otherChain = fixture({eth_chainId: () => "0x1"});
+  await assert.rejects(otherChain.view.peerStatus(), /mainnet/);
+  assert.equal(otherChain.calls.some(([method]) => method === "xrc_peerStatus"), false);
+  const disabled = {...local, listening: false, port: 0, peers: []};
+  assert.deepEqual(await fixture({xrc_peerStatus: () => disabled}).view.peerStatus(), disabled);
+  await assert.rejects(fixture().view.peerStatus(), /Local node request failed/);
+});
+
+test("peer status rejects malformed or oversized snapshots", async () => {
+  const invalid = [
+    {...local, selfKey:"bad", peers: []},
+    {...local, port: 0, peers: []},
+    {...local, selfId: local.selfId.toUpperCase(), peers: []},
+    {...local, peers: [outbound, outbound]},
+    {...local, peers: Array(129).fill(outbound)},
+    ...[
+      {id: local.selfId},
+      {address: "peer.example:30303"},
+      {address: "192.0.2.1:65536"},
+      {address: "192.0.2.1:30303\n"},
+      {address: "[not-ip]:32768"},
+      {inbound: "false"},
+      {version: 3},
+      {height: Number.MAX_SAFE_INTEGER + 1},
+      {synced: "false"},
+      {source: "unknown"},
+      {connectedSeconds: -1}
+    ].map(override => ({...local, peers: [{...outbound, ...override}]}))
+  ];
+  for (const sample of invalid) {
+    await assert.rejects(fixture({xrc_peerStatus: () => sample}).view.peerStatus(), /Invalid data/);
+  }
 });
 
 test("rejects other chain identities, ignores raw RPC errors, validates before lookup", async () => {

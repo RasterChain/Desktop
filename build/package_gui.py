@@ -13,20 +13,20 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 BUILD = Path(__file__).resolve().parent
 ROOT = BUILD.parent
 ELECTRON = "45.8.3"
-CORE_VERSION = "1.0.6"
+CORE_VERSION = "1.0.7"
 BUDGET = 60_000_000
 TARGETS = {
     "linux": (
         "RasterChain", "linux-x64",
-        "f974e9194f5ca2b29900c46260f30c23700688479c62731bfe9f026769f3cf74",
+        "9d3a35558cf3ce2c31f6224cb31baa5e77605244d89348c13ff4c9fbf05df5d9",
         "274b637d90afc70e027efac2423161769b4ccc953c3af248d0287af6e6fe5d4c",
-        15_235_112,
+        11_682_787,
     ),
     "windows": (
         "RasterChain.exe", "win32-x64",
-        "26d924faf699f054ad122fd18a1d32d64f08f1b501be6e3568f24bd2d2a3941c",
+        "3d01bf9e3ebcc53859830ee42ad25f028193a7530600b6ec99f2ed3c3c3f26b3",
         "ecd177071a451c969516cc945187ea1c9dcd5c95804c852081e8d36a994c7600",
-        15_701_282,
+        12_005_670,
     ),
 }
 APP_FILES = ("app.js", "index.html", "manrope.woff2", "mark.svg", "preload.cjs", "style.css", "wallet-logo.svg", "wallet.js", "waves.svg")

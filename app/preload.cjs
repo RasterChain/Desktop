@@ -53,10 +53,27 @@ Could not sign the reviewed XRC transfer locally.
 The signed transfer differs from the saved hash. Nothing was submitted.
 Could not save the transaction hash. Nothing was submitted.
 Submission is uncertain. Check the saved transaction hash before sending again.`),
+  peer: messages(`Use a RasterChain enode with a numeric IP and port.
+Each peer must have a different public key.
+Each peer must have a different IP and port combination.
+You cannot add this node as its own peer.
+Remove the archive address and turn on official seeds to use that peer.
+Enter a reachable IPv4 address.
+Choose up to eight peers including official seeds.
+Enable incoming connections or add a peer before starting.
+Peer controls are unavailable. Wait for the local node or restart it.`),
   start: messages(`Select a valid NVIDIA GPU UUID.
 Choose node or miner.
 Invalid peer.
 Use a RasterChain enode with a numeric IP and port.
+Each peer must have a different public key.
+Each peer must have a different IP and port combination.
+You cannot add this node as its own peer.
+Remove the archive address and turn on official seeds to use that peer.
+Enter a reachable IPv4 address.
+Choose up to eight peers including official seeds.
+Enable incoming connections or add a peer before starting.
+Peer controls are unavailable. Wait for the local node or restart it.
 Enter a nonzero public payout address beginning with 0x.
 Select one or more GPUs.
 Each GPU can only be selected once.
@@ -144,6 +161,7 @@ contextBridge.exposeInMainWorld("raster", Object.freeze({
   onClosing: callback => { ipcRenderer.on("raster:closing", (_event,state) => callback(state)); },
   onLock: callback => { ipcRenderer.on("raster:locked", () => callback()); },
   status: () => invoke("status"),
+  peer: request => invoke("peer",request),
   start: options => invoke("start", options),
   stop: () => invoke("stop"),
   devices: () => invoke("devices"),

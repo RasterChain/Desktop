@@ -136,7 +136,7 @@ async function launcher(t) {
       return child;
     }};
     if (name==="./chain-view.cjs") return {createChainView:()=>({
-      health:async()=>({state:"connected",height:"42",peers:"1",target:null})
+      peerStatus:async()=>null,health:async()=>({state:"connected",height:"42",peers:"1",target:null})
     })};
     if (name==="./cli-updates.cjs") return {
       createCliUpdates:options=>local(name).createCliUpdates({...options,fetch:release.fetch,extract:release.extract})

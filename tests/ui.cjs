@@ -86,7 +86,8 @@ async function installFixture(context) {
     const status = {
       state: "running", mode: "node", height: "42", logs: [], error: null, phase: null,
       diagnostics: {recoveredFromUncleanExit: true, storageAvailable: true, events: [{type:"unclean-exit",at:"2027-01-01T00:00:00Z"}]},
-      health: {state: "syncing", height: "42", peers: "2", target: "50"}
+      network:{listening:true,port:30303,peers:[{id:"1".repeat(64),address:"192.0.2.1:30303",inbound:false,version:2,source:"configured",height:50,synced:false,connectedSeconds:76},{id:"2".repeat(64),address:"192.0.2.2:30304",inbound:true,version:1,source:"incoming",height:49,synced:false,connectedSeconds:23}]},
+      health: {state: "syncing", height: "42", peers: "2", target: "50",headHash:"0x"+"a".repeat(64),headTime:Math.floor(Date.now()/1000)-11}
     };
     function reject(action) {
       calls.push("forbidden:" + action);
@@ -785,8 +786,25 @@ async function walletSmoke(context, viewport, captures) {
   const tab = view => page.locator('[data-view="'+view+'"]').click();
   await tab("node");
   await textIs("hint", "Synchronizing · Peers 2 · Estimated target #50");
-  assert.equal(await item("peer").getAttribute("placeholder"),"RasterChain Official Archive Node");
+  assert.equal(await item("incoming").isChecked(),true);
+  assert.ok(await item("incoming").isDisabled());
+  assert.ok(await item("mine-incoming").isDisabled());
+  await textIs("node-gap","8");
+  assert.equal((await page.locator("body").innerText()).match(/Mainnet/g)?.length,1);
+  assert.ok(await page.locator("header .network-name").evaluate(el=>{
+    const rect=el.getBoundingClientRect(), header=el.parentElement.getBoundingClientRect();
+    const status=document.getElementById("status").getBoundingClientRect();
+    return el.textContent==="Mainnet" && getComputedStyle(el).borderRightWidth==="1px" &&
+      rect.left>header.left+header.width/2 && rect.right<status.left && Math.abs(status.right-header.right)<=1 &&
+      Math.abs(rect.top+rect.height/2-status.top-status.height/2)<=1;
+  }));
+  assert.equal(await item("page-back").evaluate(el=>getComputedStyle(el).borderRightWidth),"0px");
   await capture("node");
+  assert.equal(await page.locator('[data-view="peers"]').count(),0);
+  await item("overview-tab").press("ArrowRight");
+  await shown("peers");
+  assert.equal(await page.locator('[data-view="node"]').getAttribute("aria-current"),"page");
+  await captureThemes("peers");
   await tab("settings");
   await shown("settings-timeout");
   await page.waitForFunction(()=>!document.querySelector("#settings-timeout").disabled);

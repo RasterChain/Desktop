@@ -154,9 +154,16 @@ article{display:flex;flex-direction:column;gap:1.14rem;min-width:0;border:1px so
 .pairing .plus{flex:none;padding-inline:1.05rem!important}.pairing>select{flex:1;width:0}.field input,.field select,.plus{height:3.2rem}.address{min-height:3.2rem}.head .history{font-size:.9rem}
 /* Desktop page structure and shared controls */
 aside{overflow-y:auto}
+#self-key,#node-hash,.peer-row span{overflow-wrap:anywhere;user-select:text}
+.peer-row{margin-top:.8rem;flex-wrap:wrap}
+.peer-row span{flex:1 1 15rem}
+.node-tabs{display:flex;gap:1.2rem;margin-bottom:1.2rem;border-bottom:1px solid var(--line)}
+.node-tabs button{color:var(--muted);background:none;border-radius:0;border-bottom:3px solid transparent;padding:.65rem .3rem}
+.node-tabs button[aria-selected=true]{color:var(--mint);border-color:currentColor}
+#overview details{margin-top:1rem}
 header{justify-content:flex-start;min-height:2.6rem}
-header #status{margin-left:auto}
-header .return{background:transparent;color:var(--mint);padding:.15rem .85rem .15rem 0;border-right:1px solid var(--line);border-radius:0}
+header .network-name{margin-inline-start:auto;padding-inline-end:.9rem;border-inline-end:1px solid var(--line);font-size:.93rem;font-weight:600;line-height:1.25}
+header .return{background:transparent;color:var(--mint);padding:.15rem .85rem .15rem 0;border:0;border-radius:0}
 .heading{flex-wrap:wrap}
 .heading>.primary,.heading>.stop{margin:0 0 0 auto}
 .close{font-size:1.5rem;line-height:1;padding:.42rem;min-width:2.4rem;color:var(--muted);background:var(--soft)}

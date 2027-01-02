@@ -7,22 +7,23 @@ Manage XRC, run an archive node and explore RasterChain Mainnet from one app for
 | Feature | What you can do |
 | --- | --- |
 | Wallet | Create or restore a local wallet, switch accounts and review XRC transfers before signing. |
-| Node | Connect to the official archive or choose a direct peer. Follow local height and synchronization progress. |
+| Node | Follow local height, estimated gap, head age and incoming and outgoing connections. |
+| Node → Peers | Manage saved peers, official seeds and active connections. |
 | Explorer | Look up blocks, included transactions and addresses on your own node. |
 | Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
 
-Desktop v1.0.6 connects to Mainnet 45780 and includes the [RasterChain v1.0.6 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
+Desktop v1.0.7 connects to Mainnet 45780 and includes the [RasterChain v1.0.7 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
 
 > **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
 
 ## Install
 
-**Windows** — Download `RasterChain-Desktop-Setup-1.0.6-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+**Windows** — Download `RasterChain-Desktop-Setup-1.0.7-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
 
-**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.6_amd64.deb`, then open a terminal in the download folder and run the following command.
+**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.7_amd64.deb`, then open a terminal in the download folder and run the following command.
 
 ```sh
-sudo apt install ./rasterchain-desktop_1.0.6_amd64.deb
+sudo apt install ./rasterchain-desktop_1.0.7_amd64.deb
 ```
 
 Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
@@ -35,7 +36,7 @@ Background mode and launch at sign-in are off by default. A running node or mine
 
 ## Updates
 
-Installed versions check the official RasterChain/Desktop GitHub Releases feed 15 seconds after startup and every six hours while open. Turn off automatic checks or use **Check now** under Updates. GitHub receives the update requests. No wallet details are included.
+Installed versions check the official RasterChain/Desktop GitHub Releases feed at most once every 12 hours automatically, including failed attempts and restarts. Turn off automatic checks or use **Check now** under Updates. GitHub receives the update requests. No wallet details are included.
 
 For a newer stable immutable release, Desktop downloads the matching installer and verifies the GitHub asset digests and SHA256SUMS. Select **Install update** and approve closing the app to lock the wallet, stop the client and open the installer. Finish the installation and reopen Desktop. Mining stays off. Keep your regular wallet backups.
 
@@ -45,7 +46,7 @@ If you previously installed a higher-numbered preview, quit Desktop, preserve th
 
 ### Automatic node and miner updates
 
-Desktop also checks [CLI releases](https://github.com/RasterChain/RasterChain/releases) independently after 30 seconds and every six hours. Change this under **Updates → Node and miner CLI**. A previous Desktop auto-check opt-out is honored until you set a separate CLI preference.
+Desktop also checks [CLI releases](https://github.com/RasterChain/RasterChain/releases) independently at most once every 12 hours automatically. Change this under **Updates → Node and miner CLI**. A previous Desktop auto-check opt-out is honored until you set a separate CLI preference.
 
 Desktop accepts newer stable immutable releases with matching GitHub digests, SHA256SUMS and a compatible RasterChain-desktop-v1.json asset. A secure OS keyring is required for saved update records. Desktop keeps its original bundled client. If the check fails, the existing client stays selected. A damaged managed copy will not run. Stop the node or miner and choose **Use bundled CLI** for confirmed recovery.
 
@@ -64,9 +65,13 @@ The profile is normally under `%APPDATA%/RasterChain` on Windows and `~/.config/
 
 ## Run your first node
 
-1. Open **Node**. Leave the peer field blank to use the RasterChain Official Archive Node, or paste a RasterChain enode address.
+1. Open **Node** or **Mining**. **Allow incoming peers** is on by default. Turn it off before starting for outbound-only operation. This shared setting persists.
 2. Choose **Start node**. The local height appears when the embedded client responds. It may take time to catch up.
 3. Check peer count and the estimated sync target. Zero peers means disconnected. A recent head alone cannot establish network consensus. Open **Explorer** to search local blocks, included transactions and addresses. **Logs** keeps the current session in memory and saves up to 64 lifecycle events across restarts.
+
+When enabled, both modes listen on all IPv4 interfaces on TCP 30303. Peers need a reachable port to connect to you. Listening alone does not establish internet reachability. Desktop does not configure UPnP, port forwarding or firewall rules. If the port is busy, stop the conflicting service or disable incoming peers before starting.
+
+**Peers** uses two official seeds by default. Your previous custom enode is retained with official seeds off. Use **Add peer** with a valid RasterChain enode and numeric IP address. Up to eight static peers fit, including both official seeds when enabled. The client can discover more peers and remember them between sessions. **Disconnect** asks the client to drop the connection and suppress redial. **Remove** also removes a manual peer from the saved list. Adding an enode explicitly allows it again. Under **Node → Peers → Share your node**, enter your reachable IPv4 address to copy the full enode while listening. Desktop does not detect your public IP or verify reachability. Use **Node details** to inspect the local head hash and RPC address.
 
 The app uses a dedicated data folder and local RPC on port 18545. You can stop a running node from the Node tab. Quitting Desktop stops the client. With background mode enabled, closing the window keeps the client running in the tray.
 
@@ -78,7 +83,7 @@ The built-in explorer reads your local node. Search by block number, block hash,
 
 Choose Quit to see **Closing safely**. Desktop waits for wallet operations, locks the wallet, cancels update checks and asks the client to exit. Mining and the local node share one process. Desktop waits for it to close even when shutdown takes longer than usual. Leave the window open until it finishes. Stop node uses the same shutdown signal but keeps Desktop open. If background mode is enabled, use the tray menu to quit.
 
-Both update checks share GitHub’s request limit. If GitHub temporarily limits checks, the app shows the retry time in UTC. Automatic checks retry after the cooldown when enabled.
+Both update checks share GitHub’s request limit. If GitHub temporarily limits checks, the app shows the retry time in UTC. Both feeds remember the cooldown across restarts. Manual checks are available once the cooldown expires. Automatic retries also respect the 12-hour limit.
 
 ## Reading sync and mining status
 

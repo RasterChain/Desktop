@@ -58,6 +58,7 @@ async function installFixture(context) {
     window.raster = {
       wallet: async () => ({exists:false, unlocked:false, accounts:[]}),
       status: async () => status,
+      peer: async request => { window.lastPeer=request; },
       start: async () => forbidden("start"),
       stop: async () => forbidden("stop"),
       devices: async () => [
@@ -98,6 +99,46 @@ async function exercise(context, viewport, captures) {
     path:path.join(captures, `mining-${viewport.width}x${viewport.height}-${name}.png`)});
 
   await page.goto(`${origin}/index.html`);
+  await page.locator('[data-view="mining"]').click();
+  assert.ok(await item("mine-incoming").isChecked());
+  await page.evaluate(()=>localStorage.setItem("peer","enode://"+"1".repeat(128)+"@192.0.2.9:30303"));
+  await page.reload();
+  await page.locator('[data-view="node"]').click();
+  await item("peers-tab").click();
+  assert.equal(await item("official").isChecked(),false);
+  assert.match(await item("peer-saved").textContent(),/192.0.2.9/);
+  await page.locator("#peer-saved button").click();
+  await page.locator("#peer-saved button").waitFor({state:"detached"});
+  await item("official").check();
+  await page.locator('[data-view="mining"]').click();
+  await item("mine-incoming").uncheck();
+  await page.reload();
+  await page.locator('[data-view="node"]').click();
+  assert.equal(await item("incoming").isChecked(),false);
+  await capture("node-off");
+  await item("incoming").check();
+  await item("peers-tab").click();
+  assert.ok(await item("official").isChecked());
+  const address="enode://"+"1".repeat(128)+"@192.0.2.1:30303";
+  await item("official").uncheck();
+  await item("peer").fill(address);
+  await item("add-peer").click();
+  await page.locator("#peer-saved button").waitFor();
+  await page.reload();
+  await page.locator('[data-view="node"]').click();
+  await item("peers-tab").click();
+  assert.equal(await item("official").isChecked(),false);
+  await page.locator("#peer-saved button").click();
+  await page.locator("#peer-saved button").waitFor({state:"detached"});
+  await item("official").check();
+  await setStatus({...running(),network:{listening:true,port:30303,peers:[{id:"a".repeat(64),address:"192.0.2.2:30303",inbound:true,source:"incoming",version:2,height:80,synced:true,connectedSeconds:91}]}});
+  await capture("peers");
+  await page.locator("#peer-live button").click();
+  await page.waitForFunction(()=>window.lastPeer?.action==="disconnect");
+  await item("overview-tab").click();
+  assert.equal(await item("node-directions").textContent(),"1 / 0");
+  assert.ok(await item("incoming").isDisabled());
+  await setStatus(stopped);
   await page.locator('[data-view="mining"]').click();
   const cutoff=item("cutoff");
   await cutoff.fill("");

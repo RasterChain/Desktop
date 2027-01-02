@@ -152,7 +152,7 @@ function syncState(state) {
   } else if (h.peers==='0' || h.state==='offline') {
     progress=null;
     phase='Waiting for peer';
-    detail='No peers connected. Check your connection and peer address in Node.';
+    detail='No peers connected. Check your connection and saved peers in Node → Peers.';
   } else if (h.state==='syncing') {
     const now=performance.now();
     const height=BigInt(h.height);
@@ -246,6 +246,143 @@ function renderMining(state) {
   get('mining').classList.toggle('live-session',live);
 }
 
+// Store peer choices separately from wallet data. Adopt the old single-peer setting once.
+function readPeers(){
+  const saved=localStorage.getItem('networkPeers');
+  const legacy=localStorage.getItem('peer')?.trim();
+  if (!saved) return {incoming:true,official:!legacy,peers:legacy?[legacy]:[]};
+  try {
+    const row=JSON.parse(saved);
+    if (typeof row.incoming==='boolean' && typeof row.official==='boolean' &&
+        Array.isArray(row.peers) && row.peers.every(x=>typeof x==='string')) return row;
+  } catch {}
+  return {incoming:false,official:false,peers:[]};
+}
+let networkPrefs=readPeers();
+const peerFeedback=message=>updateText('peer-feedback',message);
+function savePeers(next) {
+  localStorage.setItem('networkPeers',JSON.stringify(next));
+  networkPrefs=next;
+  localStorage.removeItem('peer');
+  drawSaved();
+}
+function peerRow(label,action,click) {
+  const row=document.createElement('div'),text=document.createElement('span'),button=document.createElement('button');
+  row.className='r peer-row';
+  text.textContent=label;
+  button.textContent=action;
+  button.onclick=click;
+  row.append(text,button);
+  return row;
+}
+function drawSaved() {
+  for (const id of ['incoming','mine-incoming']) get(id).checked=networkPrefs.incoming;
+  get('official').checked=networkPrefs.official;
+  get('peer-saved').replaceChildren(...networkPrefs.peers.map(address=>{
+    const row=peerRow(address.split('@').pop().split('?')[0]+' · '+address.slice(8,20)+'…','Remove',()=>editPeer('remove',address));
+    row.firstChild.title=address;
+    return row;
+  }));
+}
+function editPeer(action,value) {
+  return act(async()=>{
+    peerFeedback('');
+    if (action==='disconnect') {
+      await api.peer({action,value});
+      peerFeedback('Disconnect requested. Saved peers reconnect on restart. Add a peer explicitly to allow it again.');
+      return;
+    }
+    const peers=action==='add'?[...networkPrefs.peers,value]:networkPrefs.peers.filter(p=>p!==value);
+    const next={...networkPrefs,peers};
+    await api.peer({action:'validate',...next});
+    savePeers(next);
+    if (action==='add') get('peer').value='';
+    peerFeedback('Saved for the next start.');
+    if(current?.state==='running') {
+      await api.peer({action,value});
+      peerFeedback(action==='add'?'Peer saved. Connection requested.':'Peer removed. Disconnect requested.');
+    }
+  });
+}
+get('copy-enode').onclick=()=>act(async()=>{
+  updateText('share-note','');
+  await api.peer({action:'copy',value:get('share-ip').value.trim()});
+  updateText('share-note','Peer address copied.');
+});
+get('share-ip').oninput=()=>updateText('share-note','');
+get('add-peer').onclick=()=>editPeer('add',get('peer').value.trim());
+get('peer').onkeydown=e=>{if(e.key==='Enter') get('add-peer').click();};
+const nodeTabs=[get('overview-tab'), get('peers-tab')];
+for(const tab of nodeTabs){
+  tab.onclick=()=>{
+    for(const item of nodeTabs){
+      item.setAttribute('aria-selected',String(item===tab));
+      item.tabIndex=item===tab?0:-1;
+      get(item.getAttribute('aria-controls')).hidden=item!==tab;
+    }
+  };
+  tab.onkeydown=event=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    const next=event.key==='Home'?nodeTabs[0]:event.key==='End'?nodeTabs[1]:nodeTabs.find(other=>other!==tab);
+    next.click();
+    next.focus();
+  };
+}
+for (const id of ['incoming','mine-incoming','official']) get(id).onchange=event=>{
+  const next={...networkPrefs,[id==='official'?'official':'incoming']:event.target.checked};
+  const save=()=>{
+    try { savePeers(next); peerFeedback(''); }
+    catch { drawSaved(); actionError='Could not save your peer preferences.'; notice(actionError); }
+  };
+  if (id==='official' && next.official && next.peers.length) {
+    void act(async()=>{
+      try { await api.peer({action:'validate',...next}); save(); }
+      finally { drawSaved(); }
+    });
+  } else save();
+};
+drawSaved();
+function paintNetwork(state,active) {
+  const h=state.health,n=state.network;
+  const options=get('connection-options');
+  const anchor=document.querySelector(active?'#node details':'#node .columns');
+  if(options.nextElementSibling!==anchor) anchor.before(options);
+  updateText('self-key',n?.selfKey??'—');
+  if (!n?.listening) updateText('share-note','Start the node with incoming peers enabled to copy an address.');
+  else if(get('share-note').textContent.startsWith('Start the node')) updateText('share-note','');
+  const inbound=n?.peers.filter(p=>p.inbound).length;
+  updateText('node-target',h?.target!=null?'#'+h.target:'—');
+  updateText('node-gap',h?.target!=null?String(BigInt(h.target)>BigInt(h.height)?BigInt(h.target)-BigInt(h.height):0):'—');
+  const age=Math.floor(Date.now()/1000)-h?.headTime;
+  updateText('node-age',!Number.isFinite(age)?'—':age<0?'Ahead of clock':age<60?age+' s':age<3600?Math.floor(age/60)+' min':Math.floor(age/3600)+' h');
+  updateText('node-hash',h?.headHash??'—');
+  updateText('node-count',String(n?.peers.length??h?.peers??'—'));
+  updateText('node-directions',n?inbound+' / '+(n.peers.length-inbound):'—');
+  updateText('node-listening',n?(n.listening?'TCP '+n.port:'Off'):active?'Unavailable':'Stopped');
+  for(const id of ['incoming','mine-incoming','official']) get(id).disabled=active||busy;
+  const live=get('peer-live');
+  if(!n?.peers.length) live.textContent=!active?'Start the node or miner to see connections.':n?'No connected peers.':'Waiting for peer details…';
+  else {
+    const rows=new Map([...live.children].map(row=>[row.dataset.id,row]));
+    if(!rows.size) live.replaceChildren();
+    for(const p of n.peers){
+      let row=rows.get(p.id);
+      if(!row){
+        row=peerRow('','Disconnect',()=>editPeer('disconnect',p.id));
+        row.dataset.id=p.id;
+        row.firstChild.title=p.id;
+        live.append(row);
+      }
+      rows.delete(p.id);
+      row.firstChild.textContent=p.address+' · '+(p.inbound?'Inbound':'Outbound')+(p.source==='incoming'?'':' · '+p.source)+' · v'+p.version+' · #'+p.height+' · '+(p.synced?'Synced':'Head differs')+' · '+(p.connectedSeconds<60?p.connectedSeconds+' s':Math.floor(p.connectedSeconds/60)+' min');
+    }
+    for(const row of rows.values()) row.remove();
+  }
+  for(const el of document.querySelectorAll('#peers button,#peer')) el.disabled=busy||(active&&state.state!=='running');
+  get('copy-enode').disabled=busy || state.state!=='running' || !n?.listening || !n.selfKey;
+}
+
 function paint(state) {
   if (state.state === 'stopping' && state.height == null) state = {...state, height: current?.height ?? null};
   current = state;
@@ -297,8 +434,8 @@ function paint(state) {
     button.textContent = state.state === 'stopping' ? 'Stopping…' : mining ? 'Stop mining and node' : 'Stop node';
     button.disabled = busy || state.state === 'stopping';
   }
-  get('peer').disabled = active || busy;
   for (const field of document.querySelectorAll('#mining input,#mining select,#detect')) field.disabled = mining || busy || field.dataset.blocked === 'true';
+  paintNetwork(state,active);
   syncState(state);
   renderMining(state);
   if (mining && running) get('mineHint').textContent='The cutoff uses sampled temperatures. A dash means no current reading.';
@@ -347,16 +484,16 @@ async function act(action, fallback = 'Could not complete the client action. Try
 
 function start(mode) {
   const gpus = [...document.querySelectorAll('#cards input:checked:not(:disabled)')].map(input=>input.value);
-  const peer = get('peer').value.trim();
+
   const beneficiary = get('beneficiary').value.trim();
   const reportMining=mode==='mine' && get('report-mining').checked;
   get('report-mining').checked=false;
   return act(async()=>{
-    const result = await api.start({mode,peer,beneficiary,gpus,reportMining,cutoff:Number(get('cutoff').value),pool:get('mode').value==='pool'});
+    const result = await api.start({mode,...networkPrefs,beneficiary,gpus,reportMining,cutoff:Number(get('cutoff').value),pool:get('mode').value==='pool'});
     if (result.canceled) return;
     if (!result.error) {
       notice('');
-      localStorage.setItem('peer',peer);
+
       if (mode === 'mine') localStorage.setItem('beneficiary',beneficiary);
     }
     paint(result);
@@ -464,6 +601,7 @@ for (const button of document.querySelectorAll('[data-view]')) button.onclick = 
   }
   if (button.dataset.view === 'logs' && get('tail').checked) get('output').scrollTop = get('output').scrollHeight;
   if (button.dataset.view === 'mining') {miningSummary();void renderSessions();}
+  if (button.dataset.view === 'node') get('overview-tab').click();
   if (button.dataset.view === 'settings') void changeSetting("status");
   if (button.dataset.view === 'updates') void refreshUpdates();
 };
@@ -805,7 +943,7 @@ if (savedMode === 'solo' || savedMode === 'pool') get('mode').value = savedMode;
 get('mode').onchange = () => localStorage.setItem('rewardMode',get('mode').value);
 get('theme').value = localStorage.getItem('theme') || 'Dark';
 get('theme').onchange();
-for (const key of ['peer','beneficiary']) get(key).value = localStorage.getItem(key) || '';
+get('beneficiary').value = localStorage.getItem('beneficiary') || '';
 paintExplorer('checking');
 refresh();
 setInterval(refresh,2500);

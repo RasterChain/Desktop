@@ -1,12 +1,24 @@
 "use strict";
 
 const {getAddress, formatEther} = require("ethers");
+const {isIP} = require("node:net");
 const genesis = "0xa985b5600739efbcbf66ae28f0d80a99be407e1610acc463a15b3b3a9af2d5fb";
 const invalid = "Invalid data from the local RasterChain node.";
 const changed = "The local chain changed. Refresh this result.";
 const maxHeight = 0x7fffffffffffffffn;
 const hashPattern = /^0x[0-9a-fA-F]{64}$/;
 const addressPattern = /^0x[0-9a-fA-F]{40}$/;
+const peerSources = new Set(["configured", "discovered", "incoming"]);
+
+const peerID = value => typeof value === "string" && value.length === 64 && /^[0-9a-f]+$/.test(value);
+const unsignedNumber = value => Number.isSafeInteger(value) && value >= 0;
+
+function peerAddress(value) {
+  if (typeof value !== "string" || value.length > 64) return false;
+  const match = /^(?:\[([0-9a-fA-F:.]+)\]|([\d.]+)):([1-9]\d{0,4})$/.exec(value);
+  return match !== null && match[0] === value && Number(match[3]) <= 65535 &&
+    (match[1] ? isIP(match[1]) === 6 : isIP(match[2]) === 4);
+}
 
 function requireData(ok, message = invalid) {
   if (!ok) throw new Error(message);
@@ -130,7 +142,28 @@ function createChainView(rpc) {
     // Display hint only. This never controls mining, signing or consensus.
     const state = peers === "0" ? "offline" : target !== null ? "syncing" :
       age > 90n ? "stale" : age < -15n || peers === null || sync === null ? "unknown" : "connected";
-    return {height: head.height.toString(), peers, target, state};
+    return {height: head.height.toString(), headHash: head.hash, headTime: Number(head.seconds), peers, target, state};
+  }
+
+  async function peerStatus() {
+    await identify();
+    const result = await read("xrc_peerStatus");
+    requireData(typeof result?.listening === "boolean" && unsignedNumber(result.port) &&
+      result.port <= 65535 && (!result.listening || result.port > 0) && peerID(result.selfId) &&
+      Array.isArray(result.peers) && result.peers.length <= 128);
+    const ids = new Set([result.selfId]);
+    const peers = result.peers.map(peer => {
+      requireData(peer && peerID(peer.id) && !ids.has(peer.id) && peerAddress(peer.address) &&
+        typeof peer.inbound === "boolean" && (peer.version === 1 || peer.version === 2) &&
+        unsignedNumber(peer.height) && typeof peer.synced === "boolean" && peerSources.has(peer.source) &&
+        unsignedNumber(peer.connectedSeconds));
+      const {id, address, inbound, version, height, synced, source, connectedSeconds} = peer;
+      ids.add(id);
+      return {id, address, inbound, version, height, synced, source, connectedSeconds};
+    });
+    const selfKey=result.selfKey;
+    requireData(typeof selfKey==="string" && /^[a-f0-9]{128}$/.test(selfKey));
+    return {listening: result.listening, port: result.port, selfId: result.selfId, selfKey, peers};
   }
 
   async function recent() {
@@ -340,7 +373,7 @@ function createChainView(rpc) {
     return detail(result,page);
   }
 
-  return Object.freeze({health, lookup});
+  return Object.freeze({health, lookup, peerStatus});
 }
 
 module.exports = {createChainView};

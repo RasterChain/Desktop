@@ -17,7 +17,7 @@ assert 'InstallDir "$LOCALAPPDATA\\Programs\\RasterChain"' in nsis
 for platform in ("linux", "windows"):
     stem = f"RasterChain-Desktop-{platform}-amd64"
     report = json.loads((dist / f"{stem}.size.json").read_text())
-    assert report["appVersion"] == version and report["coreVersion"] == "1.0.6"
+    assert report["appVersion"] == version and report["coreVersion"] == "1.0.7"
     assert len(report["largestFiles"]) == 20
     with (dist / f"{stem}.zip").open("rb") as stream:
         assert hashlib.file_digest(stream,"sha256").hexdigest() == report["zipSha256"]

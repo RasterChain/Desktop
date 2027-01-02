@@ -114,17 +114,72 @@ function devices() {
   });
 }
 
-function argumentsFor(options, dir) {
-  const {mode, beneficiary, gpus, cutoff, pool} = options || {};
-  if (mode !== "node" && mode !== "mine") throw new Error("Choose node or miner.");
-  if (options.peer != null && typeof options.peer !== "string") throw new Error("Invalid peer.");
-  const endpoint = options.peer?.trim() || peer;
+const backupPeer="enode://6a5f38eece9257d2347d3133bca0ffc50a486d75fb05f4f8c0f55d7409eb59de944910b480da7c1279e9c6817408f2922f7ac638dd5c4cc7c758d79aeca8123a@15.235.162.235:30304?discport=0";
+function validPeer(endpoint) {
+  if (typeof endpoint!=="string" || endpoint.length>300 || /\s/.test(endpoint)) throw Error("Use a RasterChain enode with a numeric IP and port.");
   const parsed = endpoint.match(/^enode:\/\/[0-9a-fA-F]{128}@(?:\[([:0-9a-fA-F.]+)\]|([\d.]+)):(\d{1,5})(?:\?discport=0)?$/);
   if (!parsed || (parsed[1] ? isIP(parsed[1]) !== 6 : isIP(parsed[2]) !== 4) ||
       Number(parsed[3]) < 1 || Number(parsed[3]) > 65535) {
     throw new Error("Use a RasterChain enode with a numeric IP and port.");
   }
-  const args = [mode, "--parent-pipe", "--datadir", dir, "--peer", endpoint, "--rpc", "127.0.0.1:" + rpcPort];
+  const key=endpoint.slice(8,136).toLowerCase();
+  try { require("node:crypto").ECDH.convertKey("04"+key,"secp256k1","hex","hex","uncompressed"); }
+  catch { throw Error("Use a RasterChain enode with a numeric IP and port."); }
+  let ip=parsed[2] || new URL("http://["+parsed[1]+"]").hostname.slice(1,-1);
+  const mapped=ip.match(/^::ffff:([a-f0-9]+):([a-f0-9]+)$/);
+  if(mapped) ip=mapped.slice(1).flatMap(s=>[parseInt(s,16)>>8,parseInt(s,16)&255]).join(".");
+  if(ip==="0.0.0.0" || ip==="::" || /^ff[0-9a-f]{2}:|^(22[4-9]|23[0-9])\./.test(ip)) {
+    throw Error("Use a RasterChain enode with a numeric IP and port.");
+  }
+  return {key,endpoint:ip+"|"+Number(parsed[3])};
+}
+function peerList(options) {
+  const custom=options.peers ?? (options.peer ? [options.peer] : []);
+  if (!Array.isArray(custom) || custom.length>8) throw Error("Choose up to eight peers including official seeds.");
+  const list=(options.official ?? !custom.length) ? [peer,backupPeer,...custom] : custom;
+  if (list.length>8) throw Error("Choose up to eight peers including official seeds.");
+  const rows=list.map(validPeer);
+  if (options.official===false && list.some(address=>address.toLowerCase().split("?")[0]===peer.split("?")[0])) {
+    throw Error("Remove the archive address and turn on official seeds to use that peer.");
+  }
+  if (new Set(rows.map(r=>r.key)).size!==rows.length) throw Error("Each peer must have a different public key.");
+  if (new Set(rows.map(r=>r.endpoint)).size!==rows.length) throw Error("Each peer must have a different IP and port combination.");
+  if (status.network && rows.some(r=>require("ethers").keccak256("0x"+r.key).slice(2)===status.network.selfId)) throw Error("You cannot add this node as its own peer.");
+  return list;
+}
+async function controlPeer(request) {
+  if (request?.action==="validate") { peerList(request); return; }
+  const run=active;
+  const unavailable="Peer controls are unavailable. Wait for the local node or restart it.";
+  if (!run?.ready || !run.peerControls || run.stopping || !run.proc.stdin?.writable || run.pendingPeer) throw Error(unavailable);
+  const {action,value}=request || {};
+  if (action==="copy") {
+    if (!status.network?.listening) throw Error(unavailable);
+    const {selfKey,port}=status.network;
+    if (typeof value!=="string" || isIP(value)!==4 || /^127\.|^0\.|^(22[4-9]|23[0-9]|24[0-9]|25[0-5])\./.test(value)) throw Error("Enter a reachable IPv4 address.");
+    const enode="enode://"+selfKey+"@"+value+":"+port+"?discport=0";
+    validPeer(enode);
+    clipboard.writeText(enode);
+    return;
+  }
+  if (action==="disconnect") {
+    if (typeof value!=="string" || !/^[0-9a-f]{64}$/.test(value) || !status.network?.peers.some(row=>row.id===value)) throw Error(unavailable);
+  } else if (action==="add" || action==="remove") validPeer(value);
+  else throw Error(unavailable);
+  run.pendingPeer=true;
+  try {
+    await new Promise((resolve,reject)=>run.proc.stdin.write((action==="add"?"+":"-")+value+"\n",error=>error?reject(Error(unavailable)):resolve()));
+  } finally {run.pendingPeer=false;}
+}
+
+function argumentsFor(options, dir) {
+  const {mode, beneficiary, gpus, cutoff, pool} = options || {};
+  if (mode !== "node" && mode !== "mine") throw new Error("Choose node or miner.");
+  const args = [mode, "--parent-pipe", "--datadir", dir, "--rpc", "127.0.0.1:" + rpcPort];
+  const endpoints=peerList(options);
+  if (!endpoints.length && options.incoming!==true) throw Error("Enable incoming connections or add a peer before starting.");
+  for (const address of endpoints) args.push("--peer",address);
+  if (options.incoming===true) args.push("--listen","0.0.0.0:30303");
   if (mode === "node") return args;
   if (typeof beneficiary !== "string" || !/^0x(?!0{40}$)[a-fA-F0-9]{40}$/.test(beneficiary)) {
     throw new Error("Enter a nonzero public payout address beginning with 0x.");
@@ -183,6 +238,7 @@ async function start(options) {
       const {response} = await dialog.showMessageBox(win, {
         type: "question", title: "Confirm mining payout", message: "Start mining on RasterChain Mainnet 45780?",
         detail: [options.pool ? "RasterPool" : "Solo", "Payout to " + address,
+          options.incoming===true ? "Incoming peers on TCP 30303" : "Outbound connections only",
           "Selected GPUs", ...options.gpus, "Sampled cutoff " + options.cutoff + " °C",
           "Check the full address. Mining consumes electricity and generates heat.",
           options.reportMining === true ? "Share mining statistics for this run. About once a minute, the miner sends aggregate attempts, expected and found strong results, mining mode, chain ID, reporting interval, sequence number and a random ID for this run to explorer.rasterchain.org. Figures are self-reported. No wallet address or device IDs are sent. The service sees your IP address." : "Mining statistics sharing is off."].join("\n"),
@@ -192,12 +248,14 @@ async function start(options) {
     } finally { confirming = false; }
   }
   const kind = options.mode === "mine" ? "miner" : "node";
-  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, mining:null, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
-  let proc;
+  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, mining:null, network:null, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
+  let proc,peerControls=false;
   try {
     // Select once after approval. A later update never retargets this child.
     const selected=cliUpdates.select();
     verifyCore(selected.file,selected.sha256);
+    const [major,minor,patch]=String(selected.version).split(".").map(Number);
+    peerControls=major>1 || (major===1 && (minor>0 || (minor===0 && patch>=7)));
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
     if (!fs.lstatSync(dir).isDirectory()) throw new Error();
     proc = spawn(selected.file, args, {env: childEnv, cwd: process.resourcesPath, shell: false, windowsHide: true,
@@ -211,7 +269,7 @@ async function start(options) {
   }
   if (kind === "miner") historyStore.start(options);
   diagnostics.record(kind + "-start");
-  const run = active = {proc, ready: false, stopping: false,
+  const run = active = {proc, peerControls, ready: false, stopping: false,
     selection:kind === "miner" ? {ids:options.gpus.map(deviceID),cutoff:options.cutoff} : null};
   proc.stdin?.on("error", () => {
     if (active === run && run.stopping) run.reportPipeError?.();
@@ -233,6 +291,7 @@ async function start(options) {
       status.mining = null;
       status.reportMining = false;
       if (kind === "miner") historyStore.finish(run.stopping && code === 0 ? "stopped" : "error");
+      status.network = null;
       status.health = null;
       diagnostics.record(kind + (run.stopping && code === 0 ? "-stop" : "-error"));
       status.height = null;
@@ -345,11 +404,13 @@ async function readStatus() {
   if (run?.ready && !run.stopping) {
     run.poll ??= Promise.all([
       localView(run).health().catch(() => null),
-      miningSample(run).catch(() => null)
+      miningSample(run).catch(() => null),
+      run.peerControls ? localView(run).peerStatus().catch(()=>null) : null
     ]).finally(() => { run.poll = null; });
-    const [health,mining] = await run.poll;
+    const [health,mining,network] = await run.poll;
     if (run === active && !run.stopping) {
       status.health = health;
+      status.network = health ? network : null;
       status.mining = health ? mining : null;
       status.height = health?.height ?? null;
       status.error = health ? null : "Waiting for verified local mainnet data on port 18545.";
@@ -606,6 +667,7 @@ function show() {
   web.on("render-process-gone", () => { interrupted = true; diagnostics.record("renderer-gone"); app.quit(); });
   for (const [name, action] of Object.entries({
     status: async () => ({...await readStatus(),updatePhase:(await updates.action("status")).phase}), start, stop:stopOnly, devices, lookup,
+    peer: controlPeer,
     settings: request=>settings.action(request?.action,request?.value),
     activity: ()=>{ if(win.isFocused()) wallet.activity?.(); },
     updates: action => updates.action(action),

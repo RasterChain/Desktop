@@ -420,7 +420,7 @@
       renderBalance();
       let height = result.height;
       try { height = BigInt(height).toLocaleString('en-US'); } catch {}
-      node('w-balance-height').textContent = `Mainnet block #${height}`;
+      node('w-balance-height').textContent = `Block #${height}`;
     });
   }
 

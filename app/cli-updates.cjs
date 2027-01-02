@@ -33,7 +33,7 @@ function atomic(file,bytes,mode=0o600) {
   } finally { try { fs.unlinkSync(tmp); } catch {} }
 }
 
-function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract,rateGate=sharedRateGate}) {
+function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract,rateGate=sharedRateGate(dir)}) {
   valid(["linux","win32"].includes(platform) && stable.test(bundled.version));
   const arch=platform==="win32"?"windows-amd64":"linux-amd64";
   const name="RasterChain-"+arch+".zip";
@@ -44,7 +44,8 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract,r
   let controller,busy=false,closed=false,working;
   const read=makeReader(fetch,()=>controller.signal,rateGate);
   const state={current:bundled.version,enabled:true,phase:"idle",message:"",canRestore:fs.existsSync(receipt)};
-  const schedule=updateSchedule(action,()=>state.enabled && !busy,rateGate,30000);
+  const schedule=updateSchedule(action,()=>state.enabled && !busy,rateGate,30000,"cli");
+  if(schedule.checkedAt) state.checkedAt=schedule.checkedAt;
   let inspected=false,activeFile;
   for (const file of [preference,path.join(dir,"update-checks.json")]) {
     try {regular(file,1024);state.enabled=JSON.parse(fs.readFileSync(file,"utf8")).enabled===true;break;}
@@ -104,7 +105,7 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract,r
   async function check() {
     controller=new AbortController();
     note("checking","");
-    state.checkedAt=new Date().toISOString();
+    state.checkedAt=schedule.begin();
     const prior=descriptor();
     // A download is staged until select() runs on an explicit client start.
     inspected=true;
@@ -201,6 +202,7 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract,r
     valid(!busy && !closed && fs.lstatSync(folder).isDirectory());
     atomic(preference,JSON.stringify({enabled:false}));
     state.enabled=false;
+    schedule.retry();
     fs.unlinkSync(receipt);
     state.current=bundled.version;
     state.canRestore=false;

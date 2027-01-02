@@ -19,7 +19,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     createRequire(require.resolve("../build/package.json"))("@electron/asar").extractFile(archive,file).toString() :
     fs.readFileSync(path.join(source,file),"utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version,"1.0.6");
+  assert.equal(profile.version,"1.0.7");
   const dummy = "inert child";
   fs.writeFileSync(path.join(root,"rasterchain-core"),dummy);
   if (archive) assert.match(profile.coreSha256,/^[0-9a-f]{64}$/);
@@ -39,7 +39,8 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       app.emit("before-quit",{preventDefault(){prevented=true;},get defaultPrevented(){return prevented;}});
       if (!prevented) {quits++; app.emit("will-quit");}
     }});
-  const electron = {protocol:{registerSchemesAsPrivileged(schemes){assert.equal(schemes[0].scheme,"rasterapp");}},app,Menu:{setApplicationMenu(){}},powerMonitor:new EventEmitter(),
+  let copied;
+  const electron = {clipboard:{writeText:value=>{copied=value;}},protocol:{registerSchemesAsPrivileged(schemes){assert.equal(schemes[0].scheme,"rasterapp");}},app,Menu:{setApplicationMenu(){}},powerMonitor:new EventEmitter(),
     ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},
     dialog:{showMessageBox:async (_,options)=>{prompt=options;return {response:answer};},
       showErrorBox(){assert.fail("startup failed");}},
@@ -59,7 +60,10 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   };
   const platform = Object.assign(new EventEmitter(),{platform:"linux",resourcesPath:root,env:{}});
   const genesis="0xa985b5600739efbcbf66ae28f0d80a99be407e1610acc463a15b3b3a9af2d5fb";
-  const rpcCalls=[];
+  const rpcCalls=[],writes=[];
+  const network={selfKey:"6a5f38eece9257d2347d3133bca0ffc50a486d75fb05f4f8c0f55d7409eb59de944910b480da7c1279e9c6817408f2922f7ac638dd5c4cc7c758d79aeca8123a",selfId:"1".repeat(64),listening:true,port:30303,peers:[
+    {id:"2".repeat(64),address:"192.0.2.2:30303",source:"incoming",height:12,inbound:true,version:2,synced:false,connectedSeconds:15}
+  ]};
   let sample=null, chain="0xb2d4";
   const fakeHTTP = {request(options,accept) {
     const request=new EventEmitter();
@@ -69,7 +73,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       const result={
         eth_chainId:chain, net_peerCount:"0x2", eth_syncing:false,
         eth_getBlockByNumber:{number:"0x0",hash:genesis,transactions:[],timestamp:"0x0",parentHash:"0x"+"0".repeat(64)},
-        xrc_miningStatus:sample
+        xrc_peerStatus:network,xrc_miningStatus:sample
       }[method];
       const reply=result===undefined ? {error:{code:-32601,message:"Method not found"}} : {result};
       setImmediate(()=>{
@@ -90,7 +94,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
       child = new EventEmitter();
       const proc=child;
       proc.kill=()=>assert.fail("A normal shutdown must not kill the client");
-      proc.stdin = Object.assign(new EventEmitter(),{end(bytes){
+      proc.stdin = Object.assign(new EventEmitter(),{writable:true,write(data,cb){writes.push(data);cb();},end(bytes){
         assert.deepEqual(bytes,Buffer.from([1]));
         assert.ok(!this.writableEnded);
         this.writableEnded=true;
@@ -121,7 +125,17 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   for (const text of ["explorer.rasterchain.org","aggregate attempts","strong results","IP address","No wallet address or device IDs","random ID"]) assert.ok(prompt.detail.includes(text));
   answer=1;
   const second="GPU-87654321-abcd-1234-abcd-123456789abc";
-  await invoke("start",{...options,gpus:[...options.gpus,second],cutoff:78});
+  await invoke("start",{...options,gpus:[...options.gpus,second],cutoff:78,incoming:true});
+  assert.equal(args[args.indexOf("--listen")+1],"0.0.0.0:30303");
+  assert.equal(args.filter(x=>x==="--peer").length,2);
+  const other=args[args.lastIndexOf("--peer")+1].replace("15.235.162.235:30304","192.0.2.2:30303");
+  const address=args[args.indexOf("--peer")+1].replace("15.235.162.235","192.0.2.2");
+  for (const ip of ["0.0.0.0","224.0.0.1","[::]","[ff02::1]","[::ffff:224.0.0.1]"]) {
+    await assert.rejects(invoke("peer",{action:"validate",peers:[address.replace("192.0.2.2",ip)]}),/numeric IP/);
+  }
+  await assert.rejects(invoke("peer",{action:"validate",peers:[address,other]}),/IP and port combination/);
+  await assert.rejects(invoke("peer",{action:"validate",peers:[address,address]}),/different public key/);
+  await assert.rejects(invoke("peer",{action:"validate",peers:[address+"\n-abc"]}),/numeric IP/);
   assert.ok(!args.includes("--report-mining"));
   assert.ok(args.includes("--pool") && args.includes(options.beneficiary));
   assert.equal((await invoke("status")).mining,null);
@@ -134,6 +148,16 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   const [one,two]=await Promise.all([invoke("status"),invoke("status")]);
   assert.deepEqual(one.mining,{...valid,cutoff:78});
   assert.deepEqual(two.mining,one.mining);
+  assert.deepEqual(one.network,network);
+  await assert.rejects(invoke("peer",{action:"copy",value:"127.0.0.1"}));
+  await invoke("peer",{action:"copy",value:"192.0.2.9"});
+  assert.equal(copied,"enode://"+network.selfKey+"@192.0.2.9:30303?discport=0");
+  await invoke("peer",{action:"add",value:address});
+  await invoke("peer",{action:"remove",value:address});
+  await invoke("peer",{action:"disconnect",value:network.peers[0].id});
+  await assert.rejects(invoke("peer",{action:"disconnect",value:"1".repeat(64)}));
+  await assert.rejects(invoke("peer",{action:"add",value:address+"\n-abc"}));
+  assert.deepEqual(writes,["+"+address+"\n","-"+address+"\n","-"+network.peers[0].id+"\n"]);
   assert.deepEqual(sampleCalls(),[{host:"127.0.0.1",port:18545,method:"xrc_miningStatus",params:[]}]);
   for (const invalid of [
     {phase:"unknown"}, {elapsedSeconds:-1}, {hashesPerSecond:-1},
@@ -162,6 +186,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.ok(progress.some(p=>p.title==="Stopping safely" && p.rows.some(row=>row.state==="pending")));
   assert.equal((await invoke("status")).mining,null);
   await invoke("start",{...options,pool:false,reportMining:true});
+  assert.ok(!args.includes("--listen"));
   assert.equal(args.filter(a=>a==="--report-mining").length,1);
   assert.equal((await invoke("status")).reportMining,true);
   assert.match(prompt.detail,/^Solo\n/);
@@ -183,7 +208,13 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   sample={...valid,phase:"paused",devices:[{...secondGPU,id:firstGPU.id,state:"paused"}],hashesPerSecond:null};
   assert.deepEqual((await invoke("status")).mining,{...sample,cutoff:84});
   await invoke("stop");
-  await invoke("start",{mode:"node",reportMining:true});
+  await invoke("start",{mode:"node",incoming:false,peers:[address],official:false});
+  assert.equal(args.filter(x=>x==="--peer").length,1);
+  assert.ok(args.includes(address) && !args.includes("--listen"));
+  await invoke("stop");
+  await invoke("start",{mode:"node",reportMining:true,incoming:true});
+  assert.equal(args[args.indexOf("--listen")+1],"0.0.0.0:30303");
+  assert.equal(args[args.indexOf("--rpc")+1],"127.0.0.1:18545");
   assert.ok(!args.includes("--report-mining"));
   child.stderr.emit("data","Local RPC ready\n");
   const beforeNode=sampleCalls().length;
