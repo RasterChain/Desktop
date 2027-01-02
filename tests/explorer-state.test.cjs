@@ -228,6 +228,9 @@ async function exercise(context, viewport, captures) {
     await window.refresh();
   });
   await textIs("notice", "Could not read the local node status. Try again.");
+  await click("notice-dismiss");
+  await page.evaluate(()=>window.refresh());
+  assert.equal(await byId("notice").isHidden(),true);
   await assertControls(true);
   assert.equal((await getCalls()).start, 0);
   assert.deepEqual(runtimeErrors, []);

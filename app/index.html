@@ -24,13 +24,13 @@
     <label class="theme">Appearance<select id="theme"><option>Dark</option><option>Light</option><option>Cozy</option><option>Ash</option></select></label>
   </aside>
   <main>
-    <header><button class="return" id="page-back" type="button" hidden>← Back</button><span>Mainnet &nbsp; / &nbsp; 45780</span><strong id="status" role="status">Starting interface…</strong></header>
-    <p id="recovery" role="status" hidden></p>
-    <div id="notice" role="alert" hidden></div>
+    <header><button class="return" id="page-back" type="button" hidden>← Back</button><span class="network-name">Mainnet</span><strong id="status" role="status">Starting interface…</strong></header>
+    <div class="dismissible"><p id="recovery" role="status" hidden></p><button type="button" id="recovery-dismiss" aria-label="Dismiss recovery notice" title="Dismiss">×</button></div>
+    <div class="dismissible"><div id="notice" role="alert" hidden></div><button type="button" id="notice-dismiss" aria-label="Dismiss notification" title="Dismiss">×</button></div>
     <section id="wallet" aria-labelledby="wallet-title">
       <div class="heading"><h1 id="wallet-title">Wallet</h1><span class="safe" id="w-status">Checking wallet</span><button class="lock" type="button" id="w-lock" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg> Lock wallet</button></div>
-      <div id="w-error" class="wallet-message error" role="alert" hidden></div>
-      <div id="w-message" class="wallet-message" role="status" hidden></div>
+      <div class="dismissible"><div id="w-error" class="wallet-message error" role="alert" hidden></div><button type="button" id="w-error-dismiss" aria-label="Dismiss wallet error" title="Dismiss">×</button></div>
+      <div class="dismissible"><div id="w-message" class="wallet-message" role="status" hidden></div><button type="button" id="w-message-dismiss" aria-label="Dismiss wallet message" title="Dismiss">×</button></div>
       <div id="w-boot" class="card"><p>Opening the local wallet interface…</p></div>
       <div id="w-welcome" hidden>
         <div class="vault"><div class="symbol"><img src="wallet-logo.svg" alt=""></div><div class="money"><div class="tag">RasterChain Wallet</div><div class="amount">Your XRC wallet</div><div class="stamp">Create a new wallet or restore an existing one.</div></div></div>
@@ -119,27 +119,70 @@
     </section>
     <section id="node" hidden>
       <div class="heading"><h1>Local node</h1><button class="primary" id="start">Start node</button><button class="stop" hidden>Stop node</button></div>
+      <div class="node-tabs" role="tablist" aria-label="Local node">
+        <button role="tab" id="overview-tab" aria-controls="overview" aria-selected="true">Overview</button>
+        <button role="tab" id="peers-tab" aria-controls="peers" tabindex="-1" aria-selected="false">Peers</button>
+      </div>
+      <section role="tabpanel" id="overview" aria-labelledby="overview-tab">
       <div class="vault"><div class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></div><div class="money"><div class="tag">Local block height</div><div class="amount"><span id="height">—</span></div><div class="stamp"><span id="hint">Start the local node to sync with RasterChain.</span></div></div></div>
+      <p id="node-progress" hidden></p>
       <div class="columns">
-        <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></i><h2>Peer connection</h2></div>
-          <div class="field"><label for="peer">RasterChain peer address</label><input id="peer" maxlength="300" placeholder="RasterChain Official Archive Node" spellcheck="false" autocomplete="off"></div>
-          <p>Leave blank to use the RasterChain Official Archive Node, or enter an enode address. Changes apply on the next start.</p>
+        <article><h2>Chain progress</h2>
+          <div class="r">Estimated target <b id="node-target">—</b></div>
+          <div class="r">Blocks behind <b id="node-gap">—</b></div>
+          <div class="r">Last block age <b id="node-age">—</b></div>
         </article>
-        <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg></i><h2>Connection details</h2></div>
-          <div class="r">Network <b>Mainnet</b></div><div class="r">Chain ID <b>45780</b></div><div class="r">Local RPC <code>127.0.0.1:18545</code></div>
+        <article><h2>Connections</h2>
+          <div class="r">Connected peers <b id="node-count">—</b></div>
+          <div class="r">Inbound / outbound <b id="node-directions">—</b></div>
+          <div class="r">Listening <b id="node-listening">—</b></div>
         </article>
       </div>
+      <article id="connection-options"><label class="inline"><input id="incoming" type="checkbox" autocomplete="off" aria-describedby="incoming-info">Allow incoming peers</label>
+        <p id="incoming-info">When enabled, the node and miner listen on TCP 30303 on all IPv4 interfaces. Incoming connections require a reachable port. Desktop never changes firewall or router settings.</p>
+      </article>
+      <details><summary>Node details</summary><p>Chain ID 45780</p><p>Head hash</p><code id="node-hash">—</code><p>Local RPC · 127.0.0.1:18545</p></details>
+    </section>
+    <section id="peers" role="tabpanel" aria-labelledby="peers-tab" hidden>
+      <article><h2>Connected peers</h2><div id="peer-live"></div></article>
+      <article><details><summary>Share your node</summary>
+        <p>Public node key</p><code id="self-key">—</code>
+        <p>Enter the IPv4 address other peers can reach on TCP 30303. Desktop does not look up your IP or test reachability. Share the copied address only with people you trust.</p>
+        <div class="field"><label for="share-ip">Reachable IPv4 address</label><input id="share-ip" maxlength="15" spellcheck="false" autocomplete="off"></div>
+        <button id="copy-enode">Copy peer address</button><p id="share-note" role="status"></p>
+      </details></article>
+      <article><h2>Peer discovery</h2>
+        <label class="inline"><input id="official" type="checkbox" autocomplete="off">Use both official RasterChain seeds</label>
+        <p id="seed-note">Connected nodes can introduce more peers. Previously discovered peers can reconnect even with official seeds off. Stop the client to change seeds.</p>
+        <div class="field"><label for="peer">Add a RasterChain peer</label><input id="peer" maxlength="300" placeholder="enode://public-key@ip:port" spellcheck="false" autocomplete="off"></div>
+        <button id="add-peer">Add peer</button><p id="peer-feedback" role="status"></p>
+        <div id="peer-saved"></div>
+      </article>
+    </section>
     </section>
     <section id="mining" hidden>
       <div class="heading"><h1>GPU mining</h1><button id="mine" class="primary">Start mining</button><button class="stop" hidden>Stop mining</button></div>
       <div class="vault"><div class="symbol"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></div><div class="money"><div class="tag">Mining status</div><div class="amount"><span id="miner-state">Not running</span></div><div class="stamp"><span id="miner-detail">Choose your payout address and devices.</span></div></div></div>
+      <label class="inline"><input id="mine-incoming" type="checkbox" autocomplete="off" aria-describedby="mine-listen-note">Allow incoming peers</label>
+      <p id="mine-listen-note">Shared with Node. TCP 30303 must be reachable for incoming connections. Desktop never configures your router or firewall.</p>
+      <article id="mining-live" hidden>
+        <dl class="mine-readings">
+          <div><dt>Total hashrate</dt><dd id="total-rate">—</dd></div>
+          <div><dt>Session time</dt><dd id="mine-elapsed">—</dd></div>
+          <div><dt id="head-label">Local / target block</dt><dd id="mine-head">—</dd></div>
+          <div><dt>Peers</dt><dd id="mine-peers">—</dd></div>
+        </dl>
+        <p id="mine-guidance"></p>
+        <div id="live-gpus"></div>
+      </article>
       <div class="columns">
         <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></i><h2>Payout and mode</h2></div>
           <div class="field"><label for="beneficiary">Payout address</label><input id="beneficiary" placeholder="Public 0x address for your rewards" maxlength="42" spellcheck="false" autocomplete="off"></div>
           <div class="pairing">
             <div class="field"><label for="mode">Reward mode</label><select id="mode"><option value="pool" selected>RasterPool</option><option value="solo">Solo</option></select></div>
-            <div class="field"><label for="cutoff">Cutoff (°C)</label><input id="cutoff" type="number" min="2" max="84" value="84"></div>
+            <div class="field"><label for="cutoff">GPU cutoff · 2–84 °C</label><input id="cutoff" type="number" min="2" max="84" step="1" inputmode="numeric" value="84" aria-describedby="cutoff-note"></div>
           </div>
+          <p id="cutoff-note" role="status">Mining stops when a temperature sample reaches the cutoff.</p>
         </article>
         <article><div class="head"><i><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></i><h2>NVIDIA GPUs</h2><button id="detect" class="lock">Detect devices</button></div>
           <div id="cards"><p>Detect your GPUs and choose the devices to use.</p></div><p id="mineHint"></p>
@@ -220,7 +263,7 @@
         </div>
         <div class="utility-options">
           <label class="utility-option">
-            <span>Check automatically</span>
+            <span>Check automatically every 12 hours</span>
             <span class="utility-toggle">
               <input id="updates-auto" type="checkbox" aria-describedby="updates-help" checked disabled>
               <span class="utility-toggle-state" aria-hidden="true"></span>
@@ -244,7 +287,7 @@
         <div class="utility-options">
           <div class="utility-option"><span>Managed version</span><strong id="cli-current">—</strong></div>
           <label class="utility-option">
-            <span>Check for CLI updates automatically</span>
+            <span>Check for CLI updates every 12 hours</span>
             <span class="utility-toggle">
               <input id="cli-auto" type="checkbox" aria-describedby="cli-help" checked disabled>
               <span class="utility-toggle-state" aria-hidden="true"></span>
@@ -330,5 +373,14 @@
       </div>
     </section>
   </main>
+  <div id="closing-view" role="dialog" aria-modal="true" aria-labelledby="closing-title" aria-describedby="closing-help" tabindex="-1" hidden>
+    <div class="closing-card">
+      <div class="brand"><img src="mark.svg" width="39" height="39" alt="">RasterChain</div>
+      <h1 id="closing-title">Closing safely</h1>
+      <p id="closing-help">Keep Desktop open while it finishes.</p>
+      <ul id="closing-steps" aria-label="Shutdown progress" aria-live="polite"></ul>
+      <p id="closing-error" role="alert" hidden></p>
+    </div>
+  </div>
 </body>
 </html>

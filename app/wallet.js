@@ -41,20 +41,59 @@
   let surface = 0;
   let stateVersion = 0;
 
-  function message(text, isError = false) {
+  const dismissed = new Map();
+  let errorSource = '';
+  let priorControl;
+  function message(text, isError = false, source = '') {
     const target = node(isError ? 'w-error' : 'w-message');
+    if (source && dismissed.get(source) === text) return;
+    if (source) dismissed.delete(source);
+    if (isError) errorSource = source;
+    if (target.textContent === text && target.hidden === !text) return;
     target.hidden = !text;
     target.textContent = text;
-    if (isError && text && isVisible()) target.scrollIntoView({block:'nearest'});
+    if (isError && text && !source && isVisible()) target.scrollIntoView({block:'nearest'});
   }
+
+  function recovered(source) {
+    dismissed.delete(source);
+    if (errorSource === source) message('',true);
+  }
+
+  const alerts = ['w-error','w-message'];
+  wallet.addEventListener('focusin',event=>{
+    if (!alerts.some(id=>event.target === node(id+'-dismiss'))) priorControl = event.target;
+  });
+  function dismiss(id) {
+    const target = node(id);
+    if (!isVisible() || target.hidden) return;
+    const restoreFocus = document.activeElement === node(id+'-dismiss');
+    if (id === 'w-error' && errorSource) dismissed.set(errorSource,target.textContent);
+    message('',id === 'w-error');
+    if (restoreFocus) {
+      const focus = priorControl && !priorControl.disabled && priorControl.getClientRects().length ?
+        priorControl : node('wallet-title');
+      if (focus === node('wallet-title')) focus.tabIndex = -1;
+      focus.focus({preventScroll:true});
+    }
+  }
+  for (const id of alerts) node(id+'-dismiss').onclick = ()=>dismiss(id);
+  window.addEventListener('keydown',event=>{
+    if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || !isVisible()) return;
+    const id = alerts.find(key=>!node(key).hidden);
+    if (!id) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    dismiss(id);
+  },true);
 
   function resetMessages() {
     message('');
     message('', true);
   }
 
-  function displayError(error) {
-    message(window.rasterMessage(error, 'Wallet action unavailable. Try again.'), true);
+  function displayError(error, source = '') {
+    message(window.rasterMessage(error, 'Wallet action unavailable. Try again.'), true,source);
   }
 
   function shieldWords(hide) {
@@ -174,6 +213,7 @@
 
   function setHash(hash) {
     if (hash === latestHash) return;
+    recovered('receipt');
     node('w-retry-pass').value = '';
     latestHash = hash;
     settled = false;
@@ -231,6 +271,7 @@
     }
     if (unlocked) selector.value = String(state.index);
     for (const control of wallet.querySelectorAll('button, select, input')) control.disabled = operating;
+    for (const id of alerts) node(id+'-dismiss').disabled = false;
     node('w-lock').hidden = !unlocked && !lockUnconfirmed;
     node('w-lock').disabled = locking;
     node('w-visibility').disabled = !unlocked;
@@ -308,7 +349,10 @@
     polling = true;
     try {
       const data = await call('state');
-      if (version === stateVersion && !operating && isVisible()) adopt(data);
+      if (version === stateVersion && !operating && isVisible()) {
+        adopt(data);
+        if (!lockUnconfirmed) recovered('state');
+      }
     } catch (error) {
       if (version !== stateVersion || operating || !isVisible()) return;
       if (state?.unlocked) await lockWallet();
@@ -316,10 +360,10 @@
         abandonSetup();
         state = undefined;
         unavailable = true;
-        resetMessages();
+        message('');
         paint();
       }
-      if (!lockUnconfirmed && isVisible()) displayError(error);
+      if (!lockUnconfirmed && isVisible()) displayError(error,'state');
     } finally {
       polling = false;
     }
@@ -330,6 +374,7 @@
     const at = surface;
     ++stateVersion;
     operating = true;
+    dismissed.clear();
     resetMessages();
     paint();
     try {
@@ -375,7 +420,7 @@
       renderBalance();
       let height = result.height;
       try { height = BigInt(height).toLocaleString('en-US'); } catch {}
-      node('w-balance-height').textContent = `Mainnet block #${height}`;
+      node('w-balance-height').textContent = `Block #${height}`;
     });
   }
 
@@ -699,6 +744,7 @@
     node('w-receipt-refresh').disabled = true;
     if (manual) {
       trackReceipt = true;
+      dismissed.delete('receipt');
       resetMessages();
     }
     try {
@@ -708,6 +754,7 @@
         const updated = await call('state');
         if (hash !== latestHash || !isVisible() || !state?.unlocked) return;
         adopt(updated);
+        recovered('receipt');
         clearBalance();
         if (state.pending) message('Check the next unresolved payment below. No transfer was sent automatically.');
         return;
@@ -729,13 +776,14 @@
         const count = receipt.confirmations;
         receiptLabel = `${receipt.status === 'confirmed' ? 'Included' : 'Reverted'} · ${count} ${String(count) === '1' ? 'confirmation' : 'confirmations'}`;
       } else throw Error('The node did not return a receipt status.');
+      recovered('receipt');
       if (!trackReceipt) clearBalance();
       paint();
     } catch (error) {
       if (hash === latestHash && isVisible()) {
         receiptLabel = 'Receipt unavailable';
         paint();
-        if (manual || /nonce|account history|recovery/i.test(error?.message || '')) displayError(error);
+        if (manual || /nonce|account history|recovery/i.test(error?.message || '')) displayError(error,'receipt');
       }
     } finally {
       checkingReceipt = false;

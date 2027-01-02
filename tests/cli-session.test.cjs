@@ -112,7 +112,19 @@ async function launcher(t) {
   function fakeRequire(name) {
     if (name==="electron") return electron;
     if (name==="./package.json") return profile;
-    if (name==="node:http" || name==="node:https") return {request:block,get:block};
+    if (name==="node:https") return {request:block,get:block};
+    if (name==="node:http") return {get:block,request(options,accept){
+      const req=new EventEmitter();
+      req.end=body=>{
+        const msg=JSON.parse(body);
+        if(options.host!=="127.0.0.1" || options.port!==18545 || msg.method!=="xrc_miningStatus") return block();
+        const response=Object.assign(new EventEmitter(),{statusCode:200,setEncoding(){return this;}});
+        accept(response);
+        response.emit("data",JSON.stringify({id:msg.id,jsonrpc:"2.0",error:{code:-32601}}));
+        response.emit("end");
+      };
+      return req;
+    }};
     if (name==="node:child_process") return {execFile:block,spawn(file,args,options){
       const child=Object.assign(new EventEmitter(),{file,args,options,stops:0,kill:block});
       child.stderr=Object.assign(new EventEmitter(),{setEncoding(){return this;}});
@@ -124,7 +136,7 @@ async function launcher(t) {
       return child;
     }};
     if (name==="./chain-view.cjs") return {createChainView:()=>({
-      health:async()=>({state:"connected",height:"42",peers:"1",target:null})
+      peerStatus:async()=>null,health:async()=>({state:"connected",height:"42",peers:"1",target:null})
     })};
     if (name==="./cli-updates.cjs") return {
       createCliUpdates:options=>local(name).createCliUpdates({...options,fetch:release.fetch,extract:release.extract})

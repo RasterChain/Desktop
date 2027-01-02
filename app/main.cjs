@@ -60,8 +60,8 @@ app.commandLine.appendSwitch("disable-background-networking");
 app.commandLine.appendSwitch("no-proxy-server");
 app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
 
-let win, active, inventory, quitting = false;
-const status = {state: "stopped", mode: "node", height: null, logs: [], error: null};
+let win, active, inventory, inventoryDrained, requestQuit, quitting = false, allowExit = false;
+const status = {state: "stopped", mode: "node", height: null, mining: null, logs: [], error: null};
 
 function deviceID(value) {
   if (typeof value !== "string" || !uuid.test(value) || !/[1-9a-f]/i.test(value.slice(4))) {
@@ -79,6 +79,7 @@ function devices() {
   return new Promise((resolve, reject) => {
     inventory = execFile(smi, args, {env: childEnv, windowsHide: true, shell: false, timeout: 3000, maxBuffer: 32768}, (err, text, stderr) => {
       inventory = null;
+      inventoryDrained?.();
       if (err) {
         const code=err.code;
         const message=err.killed ? "NVIDIA device detection timed out. Wait a moment and retry." :
@@ -113,17 +114,73 @@ function devices() {
   });
 }
 
-function argumentsFor(options, dir) {
-  const {mode, beneficiary, gpus, cutoff, pool} = options || {};
-  if (mode !== "node" && mode !== "mine") throw new Error("Choose node or miner.");
-  if (options.peer != null && typeof options.peer !== "string") throw new Error("Invalid peer.");
-  const endpoint = options.peer?.trim() || peer;
+const backupPeer="enode://6a5f38eece9257d2347d3133bca0ffc50a486d75fb05f4f8c0f55d7409eb59de944910b480da7c1279e9c6817408f2922f7ac638dd5c4cc7c758d79aeca8123a@15.235.162.235:30304?discport=0";
+function validPeer(endpoint) {
+  if (typeof endpoint!=="string" || endpoint.length>300 || /\s/.test(endpoint)) throw Error("Use a RasterChain enode with a numeric IP and port.");
   const parsed = endpoint.match(/^enode:\/\/[0-9a-fA-F]{128}@(?:\[([:0-9a-fA-F.]+)\]|([\d.]+)):(\d{1,5})(?:\?discport=0)?$/);
   if (!parsed || (parsed[1] ? isIP(parsed[1]) !== 6 : isIP(parsed[2]) !== 4) ||
       Number(parsed[3]) < 1 || Number(parsed[3]) > 65535) {
     throw new Error("Use a RasterChain enode with a numeric IP and port.");
   }
-  const args = [mode, "--parent-pipe", "--datadir", dir, "--peer", endpoint, "--rpc", "127.0.0.1:" + rpcPort];
+  const key=endpoint.slice(8,136).toLowerCase();
+  // Electron's crypto backend lacks secp256k1. Validate the full public point with ethers.
+  try { require("ethers").SigningKey.computePublicKey("0x04"+key,true); }
+  catch { throw Error("Invalid peer public key. Check the enode address in Node → Peers."); }
+  let ip=parsed[2] || new URL("http://["+parsed[1]+"]").hostname.slice(1,-1);
+  const mapped=ip.match(/^::ffff:([a-f0-9]+):([a-f0-9]+)$/);
+  if(mapped) ip=mapped.slice(1).flatMap(s=>[parseInt(s,16)>>8,parseInt(s,16)&255]).join(".");
+  if(ip==="0.0.0.0" || ip==="::" || /^ff[0-9a-f]{2}:|^(22[4-9]|23[0-9])\./.test(ip)) {
+    throw Error("Use a RasterChain enode with a numeric IP and port.");
+  }
+  return {key,endpoint:ip+"|"+Number(parsed[3])};
+}
+function peerList(options) {
+  const custom=options.peers ?? (options.peer ? [options.peer] : []);
+  if (!Array.isArray(custom) || custom.length>8) throw Error("Choose up to eight peers including official seeds.");
+  const list=(options.official ?? !custom.length) ? [peer,backupPeer,...custom] : custom;
+  if (list.length>8) throw Error("Choose up to eight peers including official seeds.");
+  const rows=list.map(validPeer);
+  if (options.official===false && list.some(address=>address.toLowerCase().split("?")[0]===peer.split("?")[0])) {
+    throw Error("Remove the archive address and turn on official seeds to use that peer.");
+  }
+  if (new Set(rows.map(r=>r.key)).size!==rows.length) throw Error("Each peer must have a different public key.");
+  if (new Set(rows.map(r=>r.endpoint)).size!==rows.length) throw Error("Each peer must have a different IP and port combination.");
+  if (status.network && rows.some(r=>require("ethers").keccak256("0x"+r.key).slice(2)===status.network.selfId)) throw Error("You cannot add this node as its own peer.");
+  return list;
+}
+async function controlPeer(request) {
+  if (request?.action==="validate") { peerList(request); return; }
+  const run=active;
+  const unavailable="Peer controls are unavailable. Wait for the local node or restart it.";
+  if (!run?.ready || !run.peerControls || run.stopping || !run.proc.stdin?.writable || run.pendingPeer) throw Error(unavailable);
+  const {action,value}=request || {};
+  if (action==="copy") {
+    if (!status.network?.listening) throw Error(unavailable);
+    const {selfKey,port}=status.network;
+    if (typeof value!=="string" || isIP(value)!==4 || /^127\.|^0\.|^(22[4-9]|23[0-9]|24[0-9]|25[0-5])\./.test(value)) throw Error("Enter a reachable IPv4 address.");
+    const enode="enode://"+selfKey+"@"+value+":"+port+"?discport=0";
+    validPeer(enode);
+    clipboard.writeText(enode);
+    return;
+  }
+  if (action==="disconnect") {
+    if (typeof value!=="string" || !/^[0-9a-f]{64}$/.test(value) || !status.network?.peers.some(row=>row.id===value)) throw Error(unavailable);
+  } else if (action==="add" || action==="remove") validPeer(value);
+  else throw Error(unavailable);
+  run.pendingPeer=true;
+  try {
+    await new Promise((resolve,reject)=>run.proc.stdin.write((action==="add"?"+":"-")+value+"\n",error=>error?reject(Error(unavailable)):resolve()));
+  } finally {run.pendingPeer=false;}
+}
+
+function argumentsFor(options, dir) {
+  const {mode, beneficiary, gpus, cutoff, pool} = options || {};
+  if (mode !== "node" && mode !== "mine") throw new Error("Choose node or miner.");
+  const args = [mode, "--parent-pipe", "--datadir", dir, "--rpc", "127.0.0.1:" + rpcPort];
+  const endpoints=peerList(options);
+  if (!endpoints.length && options.incoming!==true) throw Error("Enable incoming connections or add a peer before starting.");
+  for (const address of endpoints) args.push("--peer",address);
+  if (options.incoming===true) args.push("--listen","0.0.0.0:30303");
   if (mode === "node") return args;
   if (typeof beneficiary !== "string" || !/^0x(?!0{40}$)[a-fA-F0-9]{40}$/.test(beneficiary)) {
     throw new Error("Enter a nonzero public payout address beginning with 0x.");
@@ -182,6 +239,7 @@ async function start(options) {
       const {response} = await dialog.showMessageBox(win, {
         type: "question", title: "Confirm mining payout", message: "Start mining on RasterChain Mainnet 45780?",
         detail: [options.pool ? "RasterPool" : "Solo", "Payout to " + address,
+          options.incoming===true ? "Incoming peers on TCP 30303" : "Outbound connections only",
           "Selected GPUs", ...options.gpus, "Sampled cutoff " + options.cutoff + " °C",
           "Check the full address. Mining consumes electricity and generates heat.",
           options.reportMining === true ? "Share mining statistics for this run. About once a minute, the miner sends aggregate attempts, expected and found strong results, mining mode, chain ID, reporting interval, sequence number and a random ID for this run to explorer.rasterchain.org. Figures are self-reported. No wallet address or device IDs are sent. The service sees your IP address." : "Mining statistics sharing is off."].join("\n"),
@@ -191,12 +249,14 @@ async function start(options) {
     } finally { confirming = false; }
   }
   const kind = options.mode === "mine" ? "miner" : "node";
-  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
-  let proc;
+  Object.assign(status, {reportMining:options.mode==="mine" && options.reportMining===true, mining:null, network:null, health:null, state: "starting", mode: options.mode, height: null, logs: [], error: null, phase: null});
+  let proc,peerControls=false;
   try {
     // Select once after approval. A later update never retargets this child.
     const selected=cliUpdates.select();
     verifyCore(selected.file,selected.sha256);
+    const [major,minor,patch]=String(selected.version).split(".").map(Number);
+    peerControls=major>1 || (major===1 && (minor>0 || (minor===0 && patch>=7)));
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
     if (!fs.lstatSync(dir).isDirectory()) throw new Error();
     proc = spawn(selected.file, args, {env: childEnv, cwd: process.resourcesPath, shell: false, windowsHide: true,
@@ -210,8 +270,10 @@ async function start(options) {
   }
   if (kind === "miner") historyStore.start(options);
   diagnostics.record(kind + "-start");
-  const run = active = {proc, ready: false, stopping: false};
+  const run = active = {proc, peerControls, ready: false, stopping: false,
+    selection:kind === "miner" ? {ids:options.gpus.map(deviceID),cutoff:options.cutoff} : null};
   proc.stdin?.on("error", () => {
+    if (active === run && run.stopping) run.reportPipeError?.();
     if (active === run && !run.stopping) status.error = "The client control pipe closed unexpectedly.";
   });
   let partial = "";
@@ -224,23 +286,24 @@ async function start(options) {
     if (active === run) status.error = "Could not control the bundled client. Check permissions and driver files.";
   });
   run.closed = new Promise(resolve => proc.once("close", (code, signal) => {
-    clearTimeout(run.deadline);
     if (active === run) {
       logLine(run, partial);
       active = null;
+      status.mining = null;
       status.reportMining = false;
-      if (kind === "miner") historyStore.finish(run.forced ? "forced" : run.stopping && code === 0 ? "stopped" : "error");
+      if (kind === "miner") historyStore.finish(run.stopping && code === 0 ? "stopped" : "error");
+      status.network = null;
       status.health = null;
-      diagnostics.record(kind + (run.stopping && code === 0 && !run.forced ? "-stop" : "-error"));
+      diagnostics.record(kind + (run.stopping && code === 0 ? "-stop" : "-error"));
       status.height = null;
-      if (run.stopping && code === 0 && !run.forced) {
+      if (run.stopping && code === 0) {
         status.state = "stopped";
         status.error = null;
       } else {
         status.state = "error";
         const detail = status.logs.slice(-4).join(" ");
-        status.error = run.forced ?
-          "The node did not stop within 90 seconds and was forced to close. Restart the node to resume syncing." :
+        status.error = run.stopping ?
+          "The local client exited with an error. Check Logs before restarting." :
           /address already in use|only one usage of each socket/i.test(detail) ?
           "Port 18545 is busy. Close the other local node before starting again." :
           /no space left|disk full/i.test(detail) ?
@@ -260,48 +323,72 @@ async function stop() {
   if (!run) return status;
   if (!run.stopping) {
     run.stopping = true;
-    Object.assign(status, {state: "stopping", error: null});
+    Object.assign(status, {state: "stopping", error: null, mining: null});
     // The core stops on a single control byte or EOF. Send both so shutdown
     // does not depend on when the OS releases its final pipe handle.
-    run.proc.stdin?.end(Buffer.from([1]));
-    run.deadline = setTimeout(() => {
-      if (active === run) {
-        interrupted = run.forced = true;
-        diagnostics.record("client-forced-stop");
-        run.proc.kill("SIGKILL");
-      }
-    }, 90000);
+    try {
+      if (run.proc.stdin) run.proc.stdin.end(Buffer.from([1]));
+      else run.reportPipeError?.();
+    } catch { run.reportPipeError?.(); }
   }
   await run.closed;
   return status;
 }
 
-function localView(run) {
+function localRPC(run,method,params) {
   const valid = () => run && active === run && run.ready && !run.stopping;
-  return require("./chain-view.cjs").createChainView((method, params) => new Promise((resolve, reject) => {
+  const telemetry = method === "xrc_miningStatus";
+  return new Promise((resolve, reject) => {
     if (!valid()) return reject(Error());
     const body = JSON.stringify({jsonrpc:"2.0", id:1, method, params});
     const request = http.request({host:"127.0.0.1", port:rpcPort, method:"POST", agent:false,
       headers:{"Content-Type":"application/json", "Content-Length":Buffer.byteLength(body)},
-      signal:AbortSignal.timeout(3000)}, response => {
+      signal:AbortSignal.timeout(telemetry ? 1500 : 3000)}, response => {
       let text = "";
       response.on("error", reject);
       response.setEncoding("utf8").on("data", chunk => {
         text += chunk;
-        if (text.length > 524288) response.destroy(Error());
+        if (text.length > (telemetry ? 32768 : 524288)) response.destroy(Error());
       });
       response.on("end", () => {
         try {
           const row = JSON.parse(text);
-          if (!valid() || response.statusCode !== 200 || row.jsonrpc !== "2.0" || row.id !== 1 ||
-              row.error || !Object.hasOwn(row,"result")) throw Error();
+          if (!valid() || response.statusCode !== 200 || row.jsonrpc !== "2.0" || row.id !== 1) throw Error();
+          if (telemetry && row.error?.code === -32601) run.noTelemetry = true;
+          if (row.error || !Object.hasOwn(row,"result")) throw Error();
           resolve(row.result);
         } catch { reject(Error()); }
       });
     });
     request.on("error", reject);
     request.end(body);
-  }));
+  });
+}
+
+function localView(run) {
+  return require("./chain-view.cjs").createChainView((method,params)=>localRPC(run,method,params));
+}
+
+// Display only. Never persist device samples or use them to control the miner.
+async function miningSample(run) {
+  if (!run.selection || run.noTelemetry) return null;
+  const {ids,cutoff} = run.selection;
+  const sample = await localRPC(run,"xrc_miningStatus",[]);
+  const rate = n => n === null || (Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER);
+  if (!["waiting","preparing","mining","paused"].includes(sample?.phase) ||
+      !Number.isSafeInteger(sample.elapsedSeconds) || sample.elapsedSeconds < 0 ||
+      !rate(sample.hashesPerSecond) || !Array.isArray(sample.devices) || sample.devices.length !== ids.length) return null;
+  const devices = new Map();
+  for (const item of sample.devices) {
+    const id = deviceID(item.id);
+    const {state,temperatureC,hashesPerSecond} = item;
+    if (!ids.includes(id) || devices.has(id) || !["waiting","preparing","mining","paused","unavailable"].includes(state) ||
+        !rate(hashesPerSecond) || (temperatureC !== null &&
+          (!Number.isInteger(temperatureC) || temperatureC < 1 || temperatureC > 125))) return null;
+    devices.set(id,{id,state,temperatureC,hashesPerSecond});
+  }
+  return {phase:sample.phase,devices:ids.map(id=>devices.get(id)),hashesPerSecond:sample.hashesPerSecond,
+    elapsedSeconds:sample.elapsedSeconds,cutoff};
 }
 
 async function lookup(query) {
@@ -316,10 +403,16 @@ async function lookup(query) {
 async function readStatus() {
   const run = active;
   if (run?.ready && !run.stopping) {
-    run.poll ??= localView(run).health().catch(() => null).finally(() => { run.poll = null; });
-    const health = await run.poll;
+    run.poll ??= Promise.all([
+      localView(run).health().catch(() => null),
+      miningSample(run).catch(() => null),
+      run.peerControls ? localView(run).peerStatus().catch(()=>null) : null
+    ]).finally(() => { run.poll = null; });
+    const [health,mining,network] = await run.poll;
     if (run === active && !run.stopping) {
       status.health = health;
+      status.network = health ? network : null;
+      status.mining = health ? mining : null;
       status.height = health?.height ?? null;
       status.error = health ? null : "Waiting for verified local mainnet data on port 18545.";
       status.state = health ? "running" : "starting";
@@ -359,6 +452,7 @@ function show() {
   let transferDialog = false;
   const wallet = createVault(path.join(app.getPath("userData"), "wallet-45780"), payments,
     async quote => {
+      if (quitting || web.isDestroyed()) return false;
       transferDialog = true;
       try {
       const answer = await dialog.showMessageBox(win, {
@@ -394,7 +488,7 @@ function show() {
     dir:app.getPath("userData"), current:profile.version, kind,
     releases:()=>shell.openExternal(releasesURL),
     async install(file,version,recheck) {
-      if (walletCalls || confirming || inventory || quitting || interrupted || web.isDestroyed()) return false;
+      if (confirming || inventory || quitting || interrupted || web.isDestroyed()) return false;
       installing=true;
       try {
         const result=await dialog.showMessageBox(win,{
@@ -404,46 +498,177 @@ function show() {
           buttons:["Cancel","Close and install"], defaultId:0,cancelId:0,noLink:true
         });
         if (result.response!==1 || quitting || web.isDestroyed()) return false;
-        lockWallet();
-        if (active && (await stop()).state!=="stopped") throw Error();
-        await recheck();
-        if (quitting || interrupted || web.isDestroyed()) return false;
-        if (kind==="windows") {
-          await new Promise((resolve,reject)=>{
-            const child=spawn(file,["/WAITPID="+process.pid],{shell:false,detached:true,stdio:"ignore"});
-            child.once("error",reject);
-            child.once("spawn",()=>{child.unref();resolve();});
-          });
-        } else if (kind==="linux") {
-          if (await shell.openPath(file)) throw Error();
-        } else throw Error();
-        app.quit();
-        return true;
+        return await closeSafely(async()=>{
+          await recheck();
+          if (interrupted || web.isDestroyed()) throw Error();
+          if (kind==="windows") {
+            await new Promise((resolve,reject)=>{
+              const child=spawn(file,["/WAITPID="+process.pid],{shell:false,detached:true,stdio:"ignore"});
+              child.once("error",reject);
+              child.once("spawn",()=>{child.unref();resolve();});
+            });
+          } else if (kind==="linux") {
+            if (await shell.openPath(file)) throw Error();
+          } else throw Error();
+        });
       } finally { installing=false; }
     }
   });
   cliUpdates=createCliUpdates({dir:app.getPath("userData"),platform:process.platform,storage:safeStorage,
     bundled:{file:core,version:profile.coreVersion,sha256:profile.coreSha256}});
   if (app.isPackaged) { updates.start(); cliUpdates.start(); }
-  app.on("before-quit",cliUpdates.close);
-  app.on("before-quit",updates.close);
   powerMonitor.on("lock-screen", lockWallet);
   powerMonitor.on("suspend", lockWallet);
-  const settings=createSettings({app,win,Menu,Tray,kind,lock:lockWallet,
+  const settings=createSettings({app,win,Menu,Tray,kind,lock:()=>{if (!quitting) lockWallet();},
     timeout:minutes=>wallet.setTimeoutMinutes?.(minutes),quitting:()=>quitting,
-    confirming:()=>transferDialog || confirming || installing,platform:process.platform,env:process.env,
+    confirming:()=>transferDialog || confirming || installing || quitting,platform:process.platform,env:process.env,
     exe:process.execPath,icon:path.join(process.resourcesPath,"mark.png")});
   web.on("before-input-event",(_event,input)=>{if(input.type==="keyDown") wallet.activity?.();});
   web.on("did-start-loading", wallet.lock);
   web.on("destroyed", wallet.lock);
-  app.on("before-quit", wallet.lock);
+  // A Stop can become a Quit without a second signal to the same child.
+  // Only the child's close event completes its rows. Time changes the copy only.
+  let screen, slowTimer, closePromise, walletDrained, walletFailed=false;
+  function paintClose() {
+    if (!screen || web.isDestroyed()) return;
+    try { web.send("raster:closing", {...screen,rows:screen.rows.map(row=>({...row}))}); }
+    catch { /* The renderer may have exited. Still finish cleanup. */ }
+  }
+
+  function progress(title) {
+    if (!screen) {
+      screen={title,slow:false,rows:[]};
+      slowTimer=setTimeout(()=>{ if (screen) {screen.slow=true;paintClose();} },10000);
+    }
+    screen.title=title;
+    return screen;
+  }
+
+  function row(label,detail) {
+    const item={label,detail,state:"pending"};
+    screen.rows.push(item);
+    return (state,text)=>{item.state=state;item.detail=text;paintClose();};
+  }
+
+  function drainClient() {
+    const run=active;
+    if (!run) return Promise.resolve(true);
+    if (run.drain) return run.drain;
+    const mining=run.selection && row("Mining","Stopping with the local node.");
+    const cli=row("Local node (CLI)","Waiting for the client to finish writes and exit.");
+    run.reportPipeError=()=>cli("error","The control pipe failed. Waiting for the client to exit.");
+    paintClose();
+    run.drain=stop().then(result=>{
+      const ok=result.state==="stopped";
+      if (mining) mining(ok?"done":"error",ok?"Mining stopped.":"The mining process exited with an error.");
+      cli(ok?"done":"error",ok?"Client closed.":result.error);
+      return ok;
+    });
+    return run.drain;
+  }
+
+  async function stopOnly() {
+    if (!active) return status;
+    progress("Stopping safely");
+    await drainClient();
+    if (!quitting && screen) {
+      clearTimeout(slowTimer);
+      screen.finished=true;
+      paintClose();
+      screen=null;
+    }
+    return status;
+  }
+
+  function closeSafely(launchInstaller) {
+    if (quitting) return closePromise;
+    quitting=true;
+    const view=progress("Closing safely");
+    const walletDone=row("Wallet",walletCalls?"Finishing wallet operations.":"Locking the wallet.");
+    const updateDone=row("Updates","Finishing update checks and file cleanup.");
+    const installer=launchInstaller && row("Installer","Waiting for a clean shutdown.");
+    const scan=inventory && row("Device detection","Waiting for the current check.");
+    paintClose();
+    if (!interrupted && !win.isDestroyed()) {
+      if (win.isMinimized?.()) win.restore?.();
+      win.show?.();
+      win.focus?.();
+    }
+    const walletReady=walletCalls ? new Promise(resolve=>{walletDrained=resolve;}) : Promise.resolve();
+    const scanReady=scan ? new Promise(resolve=>{inventoryDrained=resolve;}) : Promise.resolve();
+    const tasks=[
+      drainClient(),
+      walletReady.then(()=>{
+        wallet.lock();
+        walletDone(walletFailed?"error":"done",walletFailed ?
+          "Wallet locked. A wallet request did not finish successfully. Check its status before retrying." : "Wallet locked.");
+        return !walletFailed;
+      }),
+      scanReady.then(()=>{if (scan) scan("done","Device check finished.");return true;}),
+      Promise.allSettled([updates,cliUpdates].map(updater=>Promise.resolve().then(()=>updater.close())))
+        .then(results=>{
+          const ok=results.every(r=>r.status==="fulfilled");
+          updateDone(ok?"done":"error",ok?"Update checks stopped.":"Update cleanup failed.");
+          return ok;
+        })
+    ];
+    // Keep the progress view visible even when there is no running node.
+    if (app.isPackaged && !interrupted) tasks.push(new Promise(resolve=>setTimeout(()=>resolve(true),600)));
+    closePromise=Promise.allSettled(tasks).then(async results=>{
+      let ok=results.every(r=>r.status==="fulfilled" && r.value===true);
+      if (installer) {
+        if (!ok || interrupted || web.isDestroyed()) {
+          ok=false;
+          installer("error","Installation canceled.");
+        } else {
+          installer("pending","Verifying the installer.");
+          try {
+            await launchInstaller();
+            installer("done","Installer opened.");
+          } catch {
+            ok=false;
+            installer("error","Installer could not be verified or opened.");
+          }
+        }
+      }
+      clearTimeout(slowTimer);
+      if (!ok) {
+        interrupted=true;
+        view.error="Shutdown reported a problem. Check Logs after reopening Desktop.";
+        paintClose();
+        if (!web.isDestroyed() && !win.isDestroyed()) {
+          try {
+            await dialog.showMessageBox(win,{type:"error",title:"Closing safely",message:view.error,
+              detail:view.rows.filter(r=>r.state==="error").map(r=>r.detail).join("\n"),
+              buttons:["Close Desktop"],defaultId:0,cancelId:0,noLink:true});
+          } catch { /* Session shutdown can destroy the parent window. */ }
+        }
+      }
+      allowExit=true;
+      app.quit();
+      return ok;
+    });
+    return closePromise;
+  }
+
+  requestQuit=()=>closeSafely();
+  function interceptClose(event) {
+    if (allowExit || event.defaultPrevented) return;
+    event.preventDefault();
+    requestQuit();
+  }
+  win.on("close",interceptClose);
+  win.on("query-session-end",interceptClose);
+  web.on("did-finish-load",paintClose);
+
   web.setWindowOpenHandler(() => ({action: "deny"}));
   for (const name of ["will-navigate", "will-redirect", "will-attach-webview"]) {
     web.on(name, event => event.preventDefault());
   }
   web.on("render-process-gone", () => { interrupted = true; diagnostics.record("renderer-gone"); app.quit(); });
   for (const [name, action] of Object.entries({
-    status: async () => ({...await readStatus(),updatePhase:(await updates.action("status")).phase}), start, stop, devices, lookup,
+    status: async () => ({...await readStatus(),updatePhase:(await updates.action("status")).phase}), start, stop:stopOnly, devices, lookup,
+    peer: controlPeer,
     settings: request=>settings.action(request?.action,request?.value),
     activity: ()=>{ if(win.isFocused()) wallet.activity?.(); },
     updates: action => updates.action(action),
@@ -463,7 +688,11 @@ function show() {
     wallet: async request => {
       walletCalls++;
       try { return await wallet.invoke(request.action, request.input); }
-      finally { walletCalls--; }
+      catch (error) {
+        if (quitting && ["create","restore","add","send","retry"].includes(request.action)) walletFailed=true;
+        throw error;
+      }
+      finally { if (--walletCalls===0) walletDrained?.(); }
     },
     sessions:async action=>{
       if (action==="clear") {
@@ -487,11 +716,11 @@ function show() {
           event.senderFrame !== web.mainFrame || event.senderFrame.url !== index) {
         throw new Error("Untrusted launcher request.");
       }
-      if (installing && !["status","updates"].includes(name)) throw Error("Update in progress.");
+      if ((installing || active?.stopping) && !["status","updates","stop"].includes(name)) throw Error("Update in progress.");
       return action(options);
     });
   }
-  win.once("ready-to-show", () => settings.ready(process.argv?.includes("--background")));
+  win.once("ready-to-show", () => {if (quitting) paintClose(); else settings.ready(process.argv?.includes("--background"));});
   historyStore = require("./mining-history.cjs").createMiningHistory(app.getPath("userData"));
   const loading = win.loadURL(index);
   diagnostics = openDiagnostics(app.getPath("userData"));
@@ -501,8 +730,8 @@ function show() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   if (!windows) {
-    process.once("SIGINT", () => app.quit());
-    process.once("SIGTERM", () => app.quit());
+    process.on("SIGINT", () => app.quit());
+    process.on("SIGTERM", () => app.quit());
   }
   app.on("second-instance", () => {
     if (win && !win.isDestroyed()) {
@@ -512,13 +741,9 @@ else {
     }
   });
   app.on("before-quit", event => {
-    inventory?.kill();
-    if (!active) return;
+    if (allowExit || !requestQuit) return;
     event.preventDefault();
-    if (quitting) return;
-    quitting = true;
-    if (win && !win.isDestroyed()) win.hide();
-    stop().then(() => app.quit());
+    requestQuit();
   });
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(show).catch(() => {

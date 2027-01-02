@@ -5,6 +5,9 @@ let busy = false;
 let current = null;
 let requestID = 0;
 let actionError = '';
+let closing = false;
+let closingFocus;
+let closingWalletWasVisible = false;
 const viewStack=[];
 let returning=false;
 let priorClientState;
@@ -51,9 +54,333 @@ function rasterMessage(error, fallback = '') {
 }
 window.rasterMessage = rasterMessage;
 
-function notice(message) {
-  get('notice').hidden = !message;
-  get('notice').textContent = message || '';
+function showClosing(progress) {
+  const view = get('closing-view');
+  const wallet = get('wallet');
+  if (progress?.finished === true) {
+    if (!closing) return;
+    view.hidden = true;
+    closing = false;
+    document.body.classList.remove('client-closing');
+    for (const region of document.querySelectorAll('body > aside, body > main')) region.inert = false;
+    wallet.hidden = !closingWalletWasVisible;
+    const activeTab = document.querySelector('[data-view][aria-current]');
+    const focus = closingFocus?.getClientRects().length && !closingFocus.disabled ? closingFocus : activeTab;
+    focus?.focus({preventScroll:true});
+    closingFocus = null;
+    if (closingWalletWasVisible) window.dispatchEvent(new CustomEvent('raster-view', {detail:'wallet'}));
+    void refresh();
+    return;
+  }
+  if (!progress || typeof progress.title !== 'string') return;
+  const first = !closing;
+  if (first) {
+    closing = true;
+    ++requestID;
+    ++updateRevision;
+    if (explorerLoading) { cancelExplorerLookup(); paintExplorerControls(); }
+    closingFocus = document.activeElement;
+    closingWalletWasVisible = !wallet.hidden;
+    wallet.hidden = true;
+    for (const region of document.querySelectorAll('body > aside, body > main')) region.inert = true;
+    for (const field of document.querySelectorAll('[data-secret]')) {
+      field.value = '';
+      if (field instanceof HTMLInputElement) field.type = 'password';
+    }
+    get('w-words').replaceChildren();
+    window.dispatchEvent(new CustomEvent('raster-view', {detail:'closing'}));
+    document.body.classList.add('client-closing');
+  }
+  updateText('closing-title', rasterMessage(progress.title, 'Closing safely'));
+  updateText('closing-help', progress.slow ? 'Finishing safely is taking longer than usual. Keep Desktop open.' :
+    'Keep Desktop open while it finishes.');
+  const steps = (Array.isArray(progress.rows) ? progress.rows : []).slice(0, 12).map(row => {
+    const step = document.createElement('li');
+    const label = document.createElement('strong');
+    label.textContent = rasterMessage(row?.label, 'Closing step');
+    const status = document.createElement('span');
+    status.className = 'closing-step-state';
+    status.dataset.state = ['done', 'error'].includes(row?.state) ? row.state : 'pending';
+    status.textContent = {pending:'Pending', done:'Done', error:'Error'}[status.dataset.state];
+    step.append(label, status);
+    const detail = rasterMessage(row?.detail);
+    if (detail) {
+      const explanation = document.createElement('small');
+      explanation.textContent = detail;
+      step.append(explanation);
+    }
+    return step;
+  });
+  get('closing-steps').replaceChildren(...steps);
+  const error = progress.error ? rasterMessage(progress.error, 'Desktop encountered a problem while closing.') : '';
+  get('closing-error').hidden = !error;
+  updateText('closing-error', error);
+  view.hidden = false;
+  if (first) view.focus({preventScroll:true});
+}
+
+window.addEventListener('keydown', event => {
+  if (!closing || !(['Escape','BrowserBack','Tab'].includes(event.key) || (event.altKey && event.key === 'ArrowLeft'))) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+
+const dismissedBanners = new Map();
+function banner(id, text) {
+  if (text !== dismissedBanners.get(id)) dismissedBanners.delete(id);
+  const element = get(id);
+  element.hidden = !text || dismissedBanners.has(id);
+  if (element.textContent !== text) element.textContent = text;
+}
+for (const id of ['notice','recovery']) {
+  get(id+'-dismiss').onclick = () => {
+    dismissedBanners.set(id,get(id).textContent);
+    get(id).hidden = true;
+    document.querySelector('[data-view][aria-current]')?.focus({preventScroll:true});
+  };
+}
+function notice(message) { banner('notice',message || ''); }
+
+// Presentation only. A moving peer target is not evidence of local import.
+let progress;
+function syncState(state) {
+  const h=state.health;
+  let detail='', phase='';
+  const sample=state.mining;
+  if (state.state!=='running' || !h) {
+    progress=null;
+  } else if (h.peers==='0' || h.state==='offline') {
+    progress=null;
+    phase='Waiting for peer';
+    detail='No peers connected. Check your connection and saved peers in Node → Peers.';
+  } else if (h.state==='syncing') {
+    const now=performance.now();
+    const height=BigInt(h.height);
+    if (!progress || height>progress.height) progress={height,at:now};
+    const seconds=Math.floor((now-progress.at)/1000);
+    const gap=h.target==null ? 0n : BigInt(h.target)-height;
+    const lag=gap>0n ? gap.toLocaleString('en-US')+' blocks behind the estimated target. ' : '';
+    if (seconds>=60 && gap>0n) {
+      phase='No sync progress';
+      detail=lag+'Local height has not advanced for '+Math.floor(seconds/60)+' min. Check Logs and your peer connection.';
+    } else {
+      phase='Synchronizing';
+      detail=lag+(seconds<5?'Checking block progress.':'No new local height for '+seconds+'s.');
+    }
+  } else {
+    progress=null;
+    if (h.state==='stale') detail='Local blocks are out of date. Check the peer connection and Logs.';
+  }
+  get('node-progress').hidden=!detail;
+  updateText('node-progress',detail);
+  if (phase==='No sync progress') updateText('status',phase);
+  if (state.mode!=='mine' || state.state!=='running') return;
+  if (!phase) {
+    if (sample?.phase==='paused') phase='Paused';
+    else if (sample?.phase==='preparing' || (!sample && state.phase==='Preparing GPUs')) phase='Preparing GPUs';
+    else if (sample?.phase==='mining' && sample.hashesPerSecond>0) phase='Mining';
+    else if (sample?.phase==='waiting' || state.phase==='Waiting for peer' && !sample) phase='Waiting for synchronized peer';
+    else phase='Checking miner';
+  }
+  const advice={
+    'Waiting for synchronized peer':'A peer is connected. Mining needs a peer that agrees with the local head.',
+    'Preparing GPUs':'Building the dataset. Mining starts after the first completed work.',
+    'Checking miner':'No completed work measured yet. Check Logs for startup or driver messages.',
+    'Paused':'Check Logs, device temperatures and peer status before restarting.',
+    'Mining':'Rates reflect completed work. They do not confirm a reward.'
+  };
+  updateText('status',phase);
+  updateText('mine-guidance',detail || advice[phase] || '');
+  get('status').classList.toggle('ready',phase==='Mining');
+}
+
+function rate(value) {
+  if (!Number.isFinite(value) || value<0) return '—';
+  const units=['H/s','kH/s','MH/s','GH/s','TH/s'];
+  let i=0;
+  while (value>=1000 && i<units.length-1){ value/=1000; i++; }
+  return value.toLocaleString('en-US',{maximumFractionDigits:2})+' '+units[i];
+}
+function renderMining(state) {
+  const live=state.mode==='mine' && state.state==='running';
+  const sample=live ? state.mining : null;
+  const h=live ? state.health : null;
+  get('mining-live').hidden=!live;
+  const elapsed=sample?.elapsedSeconds;
+  updateText('mine-elapsed',Number.isSafeInteger(elapsed) ?
+    [Math.floor(elapsed/3600),Math.floor(elapsed/60)%60,elapsed%60].map(n=>String(n).padStart(2,'0')).join(':') : '—');
+  updateText('total-rate',rate(sample?.hashesPerSecond));
+  updateText('head-label',h?.target==null?'Local block':'Local / target block');
+  updateText('mine-head',h ? '#'+h.height+(h.target==null?'':' / #'+h.target) : '—');
+  updateText('mine-peers',h?.peers ?? '—');
+  const rows=[];
+  const devices=sample?.devices || [];
+  for(const [index,gpu] of devices.entries()){
+    const row=document.createElement('div');
+    row.className='gpu-reading';
+    const selected=Array.from(get('cards').querySelectorAll('input')).find(x=>x.value.toLowerCase()===gpu.id.toLowerCase());
+    const name=selected?.closest('label')?.querySelector('span')?.firstChild?.textContent?.split(' · ')[0];
+    const temp=gpu.temperatureC==null ? '—' : gpu.temperatureC+' °C';
+    const fields=['GPU '+(index+1)+(name?' · '+name:''),gpu.state,rate(gpu.hashesPerSecond),temp+' / '+sample.cutoff+' °C'];
+    for(const text of fields){
+      const cell=document.createElement('span');
+      cell.textContent=text;
+      row.append(cell);
+    }
+    rows.push(row);
+  }
+  if (rows.length) {
+    const labels=document.createElement('div');
+    labels.className='gpu-reading gpu-labels';
+    for(const name of ['Device','State','Hashrate','Temp / cutoff']){
+      const cell=document.createElement('span');
+      cell.textContent=name;
+      labels.append(cell);
+    }
+    rows.unshift(labels);
+  }
+  get('live-gpus').replaceChildren(...rows);
+  if (live && !devices.length) updateText('live-gpus','Live device readings unavailable. Check for CLI updates.');
+  get('cards').hidden=live;
+  get('detect').hidden=live;
+  get('mining').classList.toggle('live-session',live);
+}
+
+// Store peer choices separately from wallet data. Adopt the old single-peer setting once.
+function readPeers(){
+  const saved=localStorage.getItem('networkPeers');
+  const legacy=localStorage.getItem('peer')?.trim();
+  if (!saved) return {incoming:true,official:!legacy,peers:legacy?[legacy]:[]};
+  try {
+    const row=JSON.parse(saved);
+    if (typeof row.incoming==='boolean' && typeof row.official==='boolean' &&
+        Array.isArray(row.peers) && row.peers.every(x=>typeof x==='string')) return row;
+  } catch {}
+  return {incoming:false,official:false,peers:[]};
+}
+let networkPrefs=readPeers();
+const peerFeedback=message=>updateText('peer-feedback',message);
+function savePeers(next) {
+  localStorage.setItem('networkPeers',JSON.stringify(next));
+  networkPrefs=next;
+  localStorage.removeItem('peer');
+  drawSaved();
+}
+function peerRow(label,action,click) {
+  const row=document.createElement('div'),text=document.createElement('span'),button=document.createElement('button');
+  row.className='r peer-row';
+  text.textContent=label;
+  button.textContent=action;
+  button.onclick=click;
+  row.append(text,button);
+  return row;
+}
+function drawSaved() {
+  for (const id of ['incoming','mine-incoming']) get(id).checked=networkPrefs.incoming;
+  get('official').checked=networkPrefs.official;
+  get('peer-saved').replaceChildren(...networkPrefs.peers.map(address=>{
+    const row=peerRow(address.split('@').pop().split('?')[0]+' · '+address.slice(8,20)+'…','Remove',()=>editPeer('remove',address));
+    row.firstChild.title=address;
+    return row;
+  }));
+}
+function editPeer(action,value) {
+  return act(async()=>{
+    peerFeedback('');
+    if (action==='disconnect') {
+      await api.peer({action,value});
+      peerFeedback('Disconnect requested. Saved peers reconnect on restart. Add a peer explicitly to allow it again.');
+      return;
+    }
+    const peers=action==='add'?[...networkPrefs.peers,value]:networkPrefs.peers.filter(p=>p!==value);
+    const next={...networkPrefs,peers};
+    await api.peer({action:'validate',...next});
+    savePeers(next);
+    if (action==='add') get('peer').value='';
+    peerFeedback('Saved for the next start.');
+    if(current?.state==='running') {
+      await api.peer({action,value});
+      peerFeedback(action==='add'?'Peer saved. Connection requested.':'Peer removed. Disconnect requested.');
+    }
+  });
+}
+get('copy-enode').onclick=()=>act(async()=>{
+  updateText('share-note','');
+  await api.peer({action:'copy',value:get('share-ip').value.trim()});
+  updateText('share-note','Peer address copied.');
+});
+get('share-ip').oninput=()=>updateText('share-note','');
+get('add-peer').onclick=()=>editPeer('add',get('peer').value.trim());
+get('peer').onkeydown=e=>{if(e.key==='Enter') get('add-peer').click();};
+const nodeTabs=[get('overview-tab'), get('peers-tab')];
+for(const tab of nodeTabs){
+  tab.onclick=()=>{
+    for(const item of nodeTabs){
+      item.setAttribute('aria-selected',String(item===tab));
+      item.tabIndex=item===tab?0:-1;
+      get(item.getAttribute('aria-controls')).hidden=item!==tab;
+    }
+  };
+  tab.onkeydown=event=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+    event.preventDefault();
+    const next=event.key==='Home'?nodeTabs[0]:event.key==='End'?nodeTabs[1]:nodeTabs.find(other=>other!==tab);
+    next.click();
+    next.focus();
+  };
+}
+for (const id of ['incoming','mine-incoming','official']) get(id).onchange=event=>{
+  const next={...networkPrefs,[id==='official'?'official':'incoming']:event.target.checked};
+  const save=()=>{
+    try { savePeers(next); peerFeedback(''); }
+    catch { drawSaved(); actionError='Could not save your peer preferences.'; notice(actionError); }
+  };
+  if (id==='official' && next.official && next.peers.length) {
+    void act(async()=>{
+      try { await api.peer({action:'validate',...next}); save(); }
+      finally { drawSaved(); }
+    });
+  } else save();
+};
+drawSaved();
+function paintNetwork(state,active) {
+  const h=state.health,n=state.network;
+  const options=get('connection-options');
+  const anchor=document.querySelector(active?'#node details':'#node .columns');
+  if(options.nextElementSibling!==anchor) anchor.before(options);
+  updateText('self-key',n?.selfKey??'—');
+  if (!n?.listening) updateText('share-note','Start the node with incoming peers enabled to copy an address.');
+  else if(get('share-note').textContent.startsWith('Start the node')) updateText('share-note','');
+  const inbound=n?.peers.filter(p=>p.inbound).length;
+  updateText('node-target',h?.target!=null?'#'+h.target:'—');
+  updateText('node-gap',h?.target!=null?String(BigInt(h.target)>BigInt(h.height)?BigInt(h.target)-BigInt(h.height):0):'—');
+  const age=Math.floor(Date.now()/1000)-h?.headTime;
+  updateText('node-age',!Number.isFinite(age)?'—':age<0?'Ahead of clock':age<60?age+' s':age<3600?Math.floor(age/60)+' min':Math.floor(age/3600)+' h');
+  updateText('node-hash',h?.headHash??'—');
+  updateText('node-count',String(n?.peers.length??h?.peers??'—'));
+  updateText('node-directions',n?inbound+' / '+(n.peers.length-inbound):'—');
+  updateText('node-listening',n?(n.listening?'TCP '+n.port:'Off'):active?'Unavailable':'Stopped');
+  for(const id of ['incoming','mine-incoming','official']) get(id).disabled=active||busy;
+  const live=get('peer-live');
+  if(!n?.peers.length) live.textContent=!active?'Start the node or miner to see connections.':n?'No connected peers.':'Waiting for peer details…';
+  else {
+    const rows=new Map([...live.children].map(row=>[row.dataset.id,row]));
+    if(!rows.size) live.replaceChildren();
+    for(const p of n.peers){
+      let row=rows.get(p.id);
+      if(!row){
+        row=peerRow('','Disconnect',()=>editPeer('disconnect',p.id));
+        row.dataset.id=p.id;
+        row.firstChild.title=p.id;
+        live.append(row);
+      }
+      rows.delete(p.id);
+      row.firstChild.textContent=p.address+' · '+(p.inbound?'Inbound':'Outbound')+(p.source==='incoming'?'':' · '+p.source)+' · v'+p.version+' · #'+p.height+' · '+(p.synced?'Synced':'Head differs')+' · '+(p.connectedSeconds<60?p.connectedSeconds+' s':Math.floor(p.connectedSeconds/60)+' min');
+    }
+    for(const row of rows.values()) row.remove();
+  }
+  for(const el of document.querySelectorAll('#peers button,#peer')) el.disabled=busy||(active&&state.state!=='running');
+  get('copy-enode').disabled=busy || state.state!=='running' || !n?.listening || !n.selfKey;
 }
 
 function paint(state) {
@@ -88,8 +415,7 @@ function paint(state) {
     const d = state.diagnostics;
     const warning = [d.recoveredFromUncleanExit && 'Desktop closed unexpectedly. Check your latest transfer before sending again. Mining stays stopped until you restart it.',
       !d.storageAvailable && 'Desktop history could not be saved. Check available disk space.'].filter(Boolean).join(' ');
-    get('recovery').hidden = !warning;
-    get('recovery').textContent = warning;
+    banner('recovery',warning);
     get('history').textContent = d.events.slice().reverse().map(e=>new Date(e.at).toLocaleString() + '   ' + e.type.replaceAll('-', ' ')).join('\n');
   }
   get('height').textContent = state.height == null ? '—' : '#' + BigInt(state.height).toLocaleString('en-US');
@@ -108,8 +434,11 @@ function paint(state) {
     button.textContent = state.state === 'stopping' ? 'Stopping…' : mining ? 'Stop mining and node' : 'Stop node';
     button.disabled = busy || state.state === 'stopping';
   }
-  get('peer').disabled = active || busy;
   for (const field of document.querySelectorAll('#mining input,#mining select,#detect')) field.disabled = mining || busy || field.dataset.blocked === 'true';
+  paintNetwork(state,active);
+  syncState(state);
+  renderMining(state);
+  if (mining && running) get('mineHint').textContent='The cutoff uses sampled temperatures. A dash means no current reading.';
   miningSummary();
   if (priorClientState!==state.state && !get('mining').hidden) void renderSessions();
   priorClientState=state.state;
@@ -123,20 +452,26 @@ function paint(state) {
 }
 
 async function refresh() {
-  if (busy) return;
+  if (busy || closing) return;
   const id = ++requestID;
   try {
     const state = await api.status();
     if (id === requestID) paint(state);
   } catch (error) {
     if (id !== requestID) return;
+    renderMining({});
+    syncState({});
+    if (current?.state==='running') updateText('hint','Local node status is unavailable. Retrying…');
+    if (currentMiningSession) updateText('miner-state','Status unavailable');
+    updateText('status','Status unavailable');
+    get('status').classList.remove('ready');
     paintExplorer('unavailable');
     notice(rasterMessage(error, 'Could not read the local node status. Try again.'));
   }
 }
 
 async function act(action, fallback = 'Could not complete the client action. Try again.') {
-  if (busy) return;
+  if (busy || closing) return;
   busy = true;
   ++requestID;
   actionError = '';
@@ -149,16 +484,16 @@ async function act(action, fallback = 'Could not complete the client action. Try
 
 function start(mode) {
   const gpus = [...document.querySelectorAll('#cards input:checked:not(:disabled)')].map(input=>input.value);
-  const peer = get('peer').value.trim();
+
   const beneficiary = get('beneficiary').value.trim();
   const reportMining=mode==='mine' && get('report-mining').checked;
   get('report-mining').checked=false;
   return act(async()=>{
-    const result = await api.start({mode,peer,beneficiary,gpus,reportMining,cutoff:Number(get('cutoff').value),pool:get('mode').value==='pool'});
+    const result = await api.start({mode,...networkPrefs,beneficiary,gpus,reportMining,cutoff:Number(get('cutoff').value),pool:get('mode').value==='pool'});
     if (result.canceled) return;
     if (!result.error) {
       notice('');
-      localStorage.setItem('peer',peer);
+
       if (mode === 'mine') localStorage.setItem('beneficiary',beneficiary);
     }
     paint(result);
@@ -180,7 +515,40 @@ function updateEligibility() {
     input.disabled = busy || blocked;
   }
 }
-get('cutoff').oninput = updateEligibility;
+const cutoffField=get('cutoff');
+let lastCutoff=cutoffField.value;
+const cutoffExplanation=get('cutoff-note').textContent;
+function constrainCutoff(commit) {
+  const value=cutoffField.valueAsNumber;
+  let note=cutoffExplanation;
+  if (value>84){
+    cutoffField.value='84';
+    note='84 °C is the maximum. '+cutoffExplanation;
+  } else if (!cutoffField.validity.valid || !Number.isInteger(value) || value<2) {
+    if (commit) cutoffField.value=lastCutoff;
+    note=commit ? 'Restored '+lastCutoff+' °C. Use a whole number from 2 to 84.' : 'Enter a whole number from 2 to 84 °C.';
+  } else if (commit) cutoffField.value=String(value);
+  if (commit) lastCutoff=cutoffField.value;
+  get('cutoff-note').textContent=note;
+  updateEligibility();
+  miningSummary();
+}
+cutoffField.oninput=()=>constrainCutoff(false);
+cutoffField.onblur=()=>constrainCutoff(true);
+cutoffField.onkeydown=event=>{
+  if (['e','E','+','-','.'].includes(event.key)) event.preventDefault();
+};
+cutoffField.onpaste=event=>{
+  const raw=event.clipboardData?.getData('text/plain')?.trim();
+  if (!raw) return;
+  event.preventDefault();
+  if (!/^\d+$/.test(raw)) {
+    get('cutoff-note').textContent='Paste a whole number from 2 to 84 °C.';
+    return;
+  }
+  cutoffField.value=String(Math.min(Number(raw),85));
+  constrainCutoff(false);
+};
 get('detect').onclick = () => act(async()=>{
   const cards = get('cards');
   cards.replaceChildren();
@@ -209,6 +577,7 @@ get('detect').onclick = () => act(async()=>{
   updateEligibility();
 }, 'Could not detect NVIDIA devices. Check the driver and try again.');
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = ()=>{
+  if (closing) return;
   const previous=document.querySelector('[data-view][aria-current]')?.dataset.view;
   if (previous && previous!==button.dataset.view) {
     if(!returning) {
@@ -232,6 +601,7 @@ for (const button of document.querySelectorAll('[data-view]')) button.onclick = 
   }
   if (button.dataset.view === 'logs' && get('tail').checked) get('output').scrollTop = get('output').scrollHeight;
   if (button.dataset.view === 'mining') {miningSummary();void renderSessions();}
+  if (button.dataset.view === 'node') get('overview-tab').click();
   if (button.dataset.view === 'settings') void changeSetting("status");
   if (button.dataset.view === 'updates') void refreshUpdates();
 };
@@ -284,7 +654,7 @@ function paintUpdates() {
 }
 
 async function refreshUpdates() {
-  if (!updatesAvailable || get('updates').hidden || document.hidden || updateAction || updateReading) return;
+  if (closing || !updatesAvailable || get('updates').hidden || document.hidden || updateAction || updateReading) return;
   const revision = updateRevision;
   updateReading = true;
   try {
@@ -305,7 +675,7 @@ async function refreshUpdates() {
 }
 
 async function manageUpdates(action, fallback) {
-  if (updateAction) return;
+  if (closing || updateAction) return;
   updateRevision++;
   updateAction = action;
   updateError = '';
@@ -402,7 +772,7 @@ function showExplorerResult(entry) {
 }
 
 async function explore(query) {
-  if (explorerPhase !== 'running' || explorerLoading || get('explorer').hidden) return;
+  if (closing || explorerPhase !== 'running' || explorerLoading || get('explorer').hidden) return;
   const revision = ++explorerRevision;
   const scroll = window.scrollY;
   explorerLoading = true;
@@ -477,6 +847,7 @@ get('public-explorer').onclick = async () => {
 let sessionRevision=0;
 let displayedSessions='';
 async function renderSessions(action='list') {
+  if (closing) return;
   if (!api.sessions || get('mining').hidden) return;
   const revision=++sessionRevision;
   try {
@@ -518,6 +889,7 @@ async function renderSessions(action='list') {
   }
 }
 async function openPublic(target){
+  if (closing) return;
   try { await api.openExplorer(target); }
   catch { notice('Could not open the web explorer. Check your default browser.'); }
 }
@@ -529,12 +901,13 @@ function miningSummary(){
   const mode=get('mode').value==='pool'?'RasterPool':'Solo';
   const active=['starting','running','stopping'].includes(current?.state);
   const mining=active && current.mode==='mine';
-  get('mine').disabled=busy || active || !count || !valid;
+  get('mine').disabled=busy || active || !count || !valid || !cutoffField.value || !cutoffField.validity.valid;
   get('miner-state').textContent=mining ? get('status').textContent :
     active ? 'Local node running' : current?.mode==='mine' && current.state==='error' ? 'Mining stopped' :
     count && valid ? 'Ready to start' : 'Not running';
-  get('miner-detail').textContent=mode+' · '+count+(count===1?' GPU selected':' GPUs selected')+
-    ' · '+(get('cutoff').value || '—')+' °C cutoff';
+  const devices=mining ? current.mining?.devices?.length || count : count;
+  const countLabel=mining && !devices ? '' : ' · '+devices+(devices===1?' GPU selected':' GPUs selected');
+  get('miner-detail').textContent=mode+countLabel+' · '+(current?.mining?.cutoff ?? (get('cutoff').value || '—'))+' °C cutoff';
   if (!active && !busy && (!valid || !count)) get('mineHint').textContent=(!valid?'Enter a public payout address. ':'')+
     (!count?'Detect and select an eligible GPU. ':'')+'Mining uses electricity and generates heat.';
 }
@@ -542,6 +915,7 @@ get('mining').addEventListener('input',miningSummary);
 get('mining').addEventListener('change',miningSummary);
 
 function pageBack(){
+  if (closing) return;
   if(!get('wallet').hidden && window.walletBack?.()) return;
   if(!get('explorer').hidden && explorerLoading) {cancelExplorerLookup();paintExplorerControls();return;}
   if(!get('explorer').hidden && explorerResult?.query){backExplorer();return;}
@@ -569,7 +943,7 @@ if (savedMode === 'solo' || savedMode === 'pool') get('mode').value = savedMode;
 get('mode').onchange = () => localStorage.setItem('rewardMode',get('mode').value);
 get('theme').value = localStorage.getItem('theme') || 'Dark';
 get('theme').onchange();
-for (const key of ['peer','beneficiary']) get(key).value = localStorage.getItem(key) || '';
+get('beneficiary').value = localStorage.getItem('beneficiary') || '';
 paintExplorer('checking');
 refresh();
 setInterval(refresh,2500);
@@ -577,7 +951,7 @@ setInterval(refresh,2500);
 const settingsFields={tray:'tray',startup:'startup',lockMinimize:'lock-minimize',lockBlur:'lock-blur',timeout:'timeout'};
 let changingSetting=false;
 async function changeSetting(name,value){
-  if (changingSetting) return;
+  if (closing || changingSetting) return;
   changingSetting=true;
   const status=get('settings-message');
   const controls=[...get('settings').querySelectorAll('button,input,select')];
@@ -682,7 +1056,7 @@ if(typeof api.settings==="function"){
   }
 
   async function refresh() {
-    if (page.hidden || document.hidden || reading || action) return;
+    if (closing || page.hidden || document.hidden || reading || action) return;
     const requested = revision;
     reading = true;
     try {
@@ -699,7 +1073,7 @@ if(typeof api.settings==="function"){
   }
 
   async function apply(change, fallback) {
-    if (action) return;
+    if (closing || action) return;
     ++revision;
     action = change;
     actionError = '';
@@ -728,3 +1102,5 @@ if(typeof api.settings==="function"){
   setInterval(refresh, 2500);
   void refresh();
 })();
+
+api.onClosing?.(showClosing);
