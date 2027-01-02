@@ -1,12 +1,15 @@
 """Create per-user Windows setup and Debian packages from desktop release ZIPs."""
 import argparse
 import hashlib
+import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+
+from release_manifest import archive_still_matches, audit_release
 
 
 def unpack(source, dest):
@@ -86,19 +89,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--commit", required=True, help="Full reviewed Git commit ID")
     args = parser.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.commit):
+        parser.error("--commit must be a full Git commit ID")
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    for platform, package in (("windows", windows), ("linux", debian)):
-        with TemporaryDirectory(dir=output) as tmp:
-            work = Path(tmp)
-            unpack(args.archives/f"RasterChain-Desktop-{platform}-amd64.zip", work/platform)
-            package(work, output)
+    version = json.loads((Path(__file__).resolve().parents[1] / "app/package.json").read_text(encoding="utf-8"))["version"]
+    report = audit_release(output, version, args.commit)
+    if not report["passed"]:
+        raise SystemExit(1)
+    names = [f"RasterChain-Desktop-Setup-{version}-x64.exe",
+             f"rasterchain-desktop_{version}_amd64.deb", "SHA256SUMS-installers"]
+    if any((output / name).exists() or (output / name).is_symlink() for name in [*names, "SHA256SUMS"]):
+        parser.error("use staging without installers or checksum manifests")
     checksums = []
-    for name in ("RasterChain-Desktop-Setup-1.0.8-x64.exe", "rasterchain-desktop_1.0.8_amd64.deb"):
-        with (output/name).open("rb") as f:
-            checksums.append(hashlib.file_digest(f, "sha256").hexdigest()+"  "+name)
-    (output/"SHA256SUMS-installers").write_text("\n".join(checksums)+"\n", encoding="utf8")
+    with TemporaryDirectory(dir=output) as temporary:
+        staging = Path(temporary)
+        for platform, package in (("windows", windows), ("linux", debian)):
+            with TemporaryDirectory(dir=staging) as tmp:
+                work = Path(tmp)
+                unpack(args.archives / f"RasterChain-Desktop-{platform}-amd64.zip", work / platform)
+                package(work, staging)
+        for name in names[:2]:
+            with (staging / name).open("rb") as stream:
+                checksums.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {name}")
+        if not archive_still_matches(output, report):
+            raise SystemExit("Source ZIP changed during packaging.")
+        (staging / names[2]).write_text("\n".join(checksums) + "\n", encoding="utf-8")
+        for name in names:
+            (staging / name).replace(output / name)
     print("\n".join(checksums))
 
 

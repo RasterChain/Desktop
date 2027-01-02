@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import zlib
 from zipfile import BadZipFile, ZipFile
 
@@ -20,7 +21,7 @@ FONT_SHA256 = "47848b4e2310a265e9a5944aa099545c320c65658c63bd0f351036306a07eb1f"
 RULES = {
     "local-tool-state": r"(?i)(?<![\w.])\.(?:code[x]|claud[e]|curso[r])(?:/|\b)",
     "local-instructions": r"(?i)(?<![\w.])(?:agent[s]|claud[e]|gemin[i])\.md\b",
-    "private-process": r"(?i)\b(?:code[x]\s+(?:cloud|chat|thread|session|handoff|run)|chatgp[t]\s+(?:chat|thread|handoff|workspace|rollout)|opena[i]\s+(?:code[x]|internal|workspace|agent|chat|handoff)|generated\s+by\s+chatgp[t]|a[i][ -]assisted\s+development|dedicated\s+(?:linux\s+)?clou[d]\s+workspace|(?:sub-?agents?|AI agents?)\s+(?:handoff|orchestration|delegation|transcript))\b",
+    "private-process": r"(?i)\b(?:code[x]\s+(?:cloud|chat|thread|session|handoff|run)|chatgp[t]\s+(?:chat|thread|handoff|workspace|rollout)|opena[i]\s+(?:code[x]|internal|workspace|agent|chat|handoff)|generated\s+by\s+chatgp[t]|a[i][ -]assisted\s+development|dedicated\s+(?:linux\s+)?clou[d]\s+workspace|(?:sub-?agents?|A[I] agent[s]?)\s+(?:handoff|orchestration|delegation|transcript))\b",
     "private-workspace": r"(?i)(?:\b[a-z]:/(?:desktop|rasterchain|projects|projectbackups)(?:/|\b)|/workspac[e]/|/dev/sh[m]/|(?<![\w.])\.(?:out|work)/(?:[\w.]))",
     "personal-profile": r"(?i)(?:\b[a-z]:/user[s]/(?!example user(?:/|$))[\w.-]+(?:/|$)|/(?:home|User[s])/(?!example(?:/|$)|user(?:/|$))[\w.-]+/)",
 }
@@ -104,6 +105,62 @@ def audit(archive, version):
     return report
 
 
+def write_report(folder, report):
+    destination = folder / "source-archive-audit.json"
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(json.dumps(report, indent=2) + "\n")
+    try:
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return destination
+
+
+def audit_release(folder, version, commit):
+    archive = folder / f"Desktop-source-v{version}.zip"
+    report = audit(archive, version)
+    if commit:
+        report["expected_commit"] = commit
+        if report["passed"]:
+            try:
+                repository = Path(__file__).resolve().parents[1]
+                object_type = subprocess.run(
+                    ["git", "cat-file", "-t", commit], cwd=repository, check=True, capture_output=True,
+                ).stdout.strip()
+                if object_type != b"commit":
+                    raise ValueError("expected a commit")
+                versioned_archive = subprocess.run(
+                    ["git", "archive", "--format=zip", f"--prefix=Desktop-v{version}/", commit],
+                    cwd=repository, check=True, capture_output=True,
+                ).stdout
+                matches_commit = digest(versioned_archive) == report["sha256"]
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                matches_commit = False
+            report["commit_archive_matches"] = matches_commit
+            if not matches_commit:
+                report["findings"].append(dict(rule="source-commit-mismatch", member=None, line=None))
+                report["passed"] = False
+    report_file = write_report(folder, report)
+    print(f"{'PASS' if report['passed'] else 'FAIL'} {report_file}")
+    return report
+
+
+def archive_still_matches(folder, report):
+    try:
+        with (folder / report["archive"]).open("rb") as stream:
+            current = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        current = None
+    if current == report["sha256"]:
+        write_report(folder, report)
+        return True
+    report.update(passed=False, observed_sha256=current, commit_archive_matches=False)
+    report["findings"].append(dict(rule="source-changed-after-audit", member=None, line=None))
+    write_report(folder, report)
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -123,34 +180,10 @@ def main():
         parser.error("--build-installers requires manifest generation")
     folder = args.directory.resolve()
     version = args.version
-    archive = folder / f"Desktop-source-v{version}.zip"
-    report = audit(archive, version)
-    if args.commit:
-        report["expected_commit"] = args.commit
-        if report["passed"]:
-            try:
-                repository = Path(__file__).resolve().parents[1]
-                object_type = subprocess.run(
-                    ["git", "cat-file", "-t", args.commit], cwd=repository, check=True, capture_output=True,
-                ).stdout.strip()
-                if object_type != b"commit":
-                    raise ValueError("expected a commit")
-                versioned_archive = subprocess.run(
-                    ["git", "archive", "--format=zip", f"--prefix=Desktop-v{version}/", args.commit],
-                    cwd=repository, check=True, capture_output=True,
-                ).stdout
-                matches_commit = digest(versioned_archive) == report["sha256"]
-            except (OSError, ValueError, subprocess.CalledProcessError):
-                matches_commit = False
-            report["commit_archive_matches"] = matches_commit
-            if not matches_commit:
-                report["findings"].append(dict(rule="source-commit-mismatch", member=None, line=None))
-                report["passed"] = False
-    report_file = folder / "source-archive-audit.json"
-    report_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"{'PASS' if report['passed'] else 'FAIL'} {report_file}")
+    report = audit_release(folder, version, args.commit)
     if not report["passed"]:
         return 1
+    archive = folder / report["archive"]
     if args.audit_only:
         return 0
     manifest = folder / "SHA256SUMS"
@@ -167,14 +200,12 @@ def main():
         if any(path.exists() or path.is_symlink() for path in installer_outputs):
             parser.error("--build-installers requires staging without installers or installer checksums")
         installer = Path(__file__).with_name("installers.py")
-        subprocess.run([sys.executable, installer, folder, folder], check=True)
+        subprocess.run([sys.executable, installer, folder, folder, "--commit", args.commit], check=True)
     checksums = [f"{report['sha256']}  {archive.name}"]
     for name in assets:
         with (folder / name).open("rb") as stream:
             checksums.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {name}")
-    with archive.open("rb") as stream:
-        current_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-    if current_sha256 != report["sha256"]:
+    if not archive_still_matches(folder, report):
         print("Source ZIP changed after the audit.", file=sys.stderr)
         return 1
     # Refuse to overwrite a prior handoff. Generate in a fresh staging folder.
