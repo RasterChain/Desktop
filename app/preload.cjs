@@ -59,7 +59,7 @@ Each peer must have a different public key.
 Each peer must have a different IP and port combination.
 You cannot add this node as its own peer.
 Remove the archive address and turn on official seeds to use that peer.
-Enter a reachable IPv4 address.
+Could not detect a public IPv4 address.
 Choose up to eight peers including official seeds.
 Enable incoming connections or add a peer before starting.
 Peer controls are unavailable. Wait for the local node or restart it.`),
@@ -72,7 +72,7 @@ Each peer must have a different public key.
 Each peer must have a different IP and port combination.
 You cannot add this node as its own peer.
 Remove the archive address and turn on official seeds to use that peer.
-Enter a reachable IPv4 address.
+Could not detect a public IPv4 address.
 Choose up to eight peers including official seeds.
 Enable incoming connections or add a peer before starting.
 Peer controls are unavailable. Wait for the local node or restart it.

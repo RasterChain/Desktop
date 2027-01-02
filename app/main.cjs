@@ -148,20 +148,64 @@ function peerList(options) {
   if (status.network && rows.some(r=>require("ethers").keccak256("0x"+r.key).slice(2)===status.network.selfId)) throw Error("You cannot add this node as its own peer.");
   return list;
 }
+// Only the fixed IPv4 lookup endpoint receives a request. No peer or wallet data is sent.
+function lookupIPv4(signal) {
+  return new Promise((resolve,reject)=>{
+    const fail=()=>reject(Error("Could not detect a public IPv4 address."));
+    const req=require("node:https").request("https://api.ipify.org/",{
+      method:"GET",agent:require("./transport.cjs").publicAgent(),signal
+    },response=>{
+      response.on("error",fail);
+      if(response.statusCode!==200){response.destroy();return fail();}
+      let raw="";
+      response.on("data",part=>{
+        raw+=part;
+        if(raw.length>32){response.destroy();fail();}
+      });
+      response.on("end",()=>{
+        const ip=raw.trim();
+        if(isIP(ip)!==4) return fail();
+        const [a,b,c]=ip.split(".").map(Number);
+        if([0,10,127].includes(a)||a>=224||(a===100&&b>=64&&b<=127)||
+          (a===169&&b===254)||(a===172&&b>=16&&b<=31)||
+          (a===192&&(b===168||(b===0&&(c===0||c===2))||(b===88&&c===99)))||
+          (a===198&&(b===18||b===19||(b===51&&c===100)))||
+          (a===203&&b===0&&c===113)) return fail();
+        resolve(ip);
+      });
+    });
+    req.on("error",fail);
+    req.end();
+  });
+}
+
 async function controlPeer(request) {
   if (request?.action==="validate") { peerList(request); return; }
   const run=active;
   const unavailable="Peer controls are unavailable. Wait for the local node or restart it.";
   if (!run?.ready || !run.peerControls || run.stopping || !run.proc.stdin?.writable || run.pendingPeer) throw Error(unavailable);
   const {action,value}=request || {};
-  if (action==="copy") {
+  if (action==="share" || action==="copy") {
     if (!status.network?.listening) throw Error(unavailable);
     const {selfKey,port}=status.network;
-    if (typeof value!=="string" || isIP(value)!==4 || /^127\.|^0\.|^(22[4-9]|23[0-9]|24[0-9]|25[0-5])\./.test(value)) throw Error("Enter a reachable IPv4 address.");
-    const enode="enode://"+selfKey+"@"+value+":"+port+"?discport=0";
+    if(action==="copy"){
+      if(!run.enode || value!==run.enode || !value.startsWith("enode://"+selfKey+"@")) throw Error(unavailable);
+      clipboard.writeText(run.enode);
+      return;
+    }
+    if(!run.ipRequest){
+      run.ipAbort=new AbortController();
+      run.enode=null;
+      run.ipRequest=lookupIPv4(AbortSignal.any([run.ipAbort.signal,AbortSignal.timeout(6000)]))
+        .finally(()=>{run.ipRequest=null;});
+    }
+    const ip=await run.ipRequest;
+    if(active!==run || run.stopping || !status.network?.listening ||
+       status.network.selfKey!==selfKey || status.network.port!==port) throw Error(unavailable);
+    const enode="enode://"+selfKey+"@"+ip+":"+port+"?discport=0";
     validPeer(enode);
-    clipboard.writeText(enode);
-    return;
+    run.enode=enode;
+    return enode;
   }
   if (action==="disconnect") {
     if (typeof value!=="string" || !/^[0-9a-f]{64}$/.test(value) || !status.network?.peers.some(row=>row.id===value)) throw Error(unavailable);
@@ -288,6 +332,7 @@ async function start(options) {
   run.closed = new Promise(resolve => proc.once("close", (code, signal) => {
     if (active === run) {
       logLine(run, partial);
+      run.ipAbort?.abort();
       active = null;
       status.mining = null;
       status.reportMining = false;
@@ -323,6 +368,7 @@ async function stop() {
   if (!run) return status;
   if (!run.stopping) {
     run.stopping = true;
+    run.ipAbort?.abort();
     Object.assign(status, {state: "stopping", error: null, mining: null});
     // The core stops on a single control byte or EOF. Send both so shutdown
     // does not depend on when the OS releases its final pipe handle.

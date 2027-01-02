@@ -28,7 +28,9 @@ h2{font-size:1.14rem;margin:0;letter-spacing:-.02em}
 #height{font-size:2.9rem;line-height:1.3;letter-spacing:-.06em;font-weight:750}
 #hint{margin:.3rem 0 1.4rem;max-width:80%}
 label{display:block;font-size:.95rem}
-.theme{margin-top:auto;color:var(--muted)}
+.theme{margin-top:auto;color:var(--muted);position:relative;align-self:flex-start}
+.theme svg{position:absolute;left:.75rem;top:50%;transform:translateY(-50%);width:1.05rem;pointer-events:none}
+.theme #theme{margin:0;width:8.3rem;padding:.45rem .55rem .45rem 2.15rem;font-size:.91rem;font-weight:650;cursor:pointer}
 h2+label,.pair{margin-top:1rem}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
 button,select,input{font:inherit;color:inherit;border:0;border-radius:.6rem;background:var(--soft);padding:.8rem 1rem}
@@ -154,12 +156,22 @@ article{display:flex;flex-direction:column;gap:1.14rem;min-width:0;border:1px so
 .pairing .plus{flex:none;padding-inline:1.05rem!important}.pairing>select{flex:1;width:0}.field input,.field select,.plus{height:3.2rem}.address{min-height:3.2rem}.head .history{font-size:.9rem}
 /* Desktop page structure and shared controls */
 aside{overflow-y:auto}
-#self-key,#node-hash,.peer-row span{overflow-wrap:anywhere;user-select:text}
+#public-enode,#node-hash,.peer-row span{overflow-wrap:anywhere;user-select:text}
 .peer-row{margin-top:.8rem;flex-wrap:wrap}
 .peer-row span{flex:1 1 15rem}
-.node-tabs{display:flex;gap:1.2rem;margin-bottom:1.2rem;border-bottom:1px solid var(--line)}
-.node-tabs button{color:var(--muted);background:none;border-radius:0;border-bottom:3px solid transparent;padding:.65rem .3rem}
-.node-tabs button[aria-selected=true]{color:var(--mint);border-color:currentColor}
+.node-tabs{display:flex;margin-inline-start:.55rem;background:var(--soft);border-radius:.75rem;padding:.22rem}
+.node-tabs button{color:var(--muted);background:transparent;padding:.42rem .85rem}
+.node-tabs button[aria-selected=true]{color:var(--mint);background:var(--panel);box-shadow:0 1px 4px #042c2b20}
+.mine-connection{gap:.55rem;padding-block:1.1rem}
+.share-node summary,#connected-peers summary{cursor:pointer;font-weight:700}
+#peer-count{display:inline-block;margin-inline-start:.4rem;min-width:1.65rem;text-align:center;border-radius:1rem;background:var(--soft);color:var(--mint);padding:.1rem .45rem;font-size:.85rem;font-variant-numeric:tabular-nums}
+#peer-live{margin-top:.8rem;max-height:min(38vh,21rem);overflow:auto;overscroll-behavior:contain;padding:.2rem .5rem .35rem .2rem}
+#peer-live .peer-row:first-child{margin-top:0}
+.share-node[open]>button{margin-top:1rem}
+#public-enode:not([hidden]){display:block;background:var(--bg);border:1px solid var(--line);border-radius:.65rem;margin-top:1rem;padding:.85rem;line-height:1.6}
+.share-node button{width:fit-content}
+#peers h2+.inline{margin-top:0}
+#peer-feedback:empty,#peer-saved:empty,#share-note:empty{display:none}
 #overview details{margin-top:1rem}
 header{justify-content:flex-start;min-height:2.6rem}
 header .network-name{margin-inline-start:auto;padding-inline-end:.9rem;border-inline-end:1px solid var(--line);font-size:.93rem;font-weight:600;line-height:1.25}
@@ -228,7 +240,7 @@ section>article,.wallet-locked article{margin-top:1.25rem}
 #w-prepare{display:flex;flex-direction:column;gap:1.14rem;flex:1}
 #w-send{margin-top:0}
 #w-send-wait{margin-top:0}
-#w-pending{margin-top:.6rem}
+#w-pending{margin-block:1.3rem 0}
 #w-receipt{margin-left:auto;overflow-wrap:anywhere}
 #w-address{user-select:text}
 #w-amount{padding-right:4rem!important}
