@@ -163,7 +163,10 @@ aside{overflow-y:auto}
 .node-tabs button{color:var(--muted);background:transparent;padding:.42rem .85rem}
 .node-tabs button[aria-selected=true]{color:var(--mint);background:var(--panel);box-shadow:0 1px 4px #042c2b20}
 .mine-connection{gap:.55rem;padding-block:1.1rem}
-.share-node summary{cursor:pointer;font-weight:700}
+.share-node summary,#connected-peers summary{cursor:pointer;font-weight:700}
+#peer-count{display:inline-block;margin-inline-start:.4rem;min-width:1.65rem;text-align:center;border-radius:1rem;background:var(--soft);color:var(--mint);padding:.1rem .45rem;font-size:.85rem;font-variant-numeric:tabular-nums}
+#peer-live{margin-top:.8rem;max-height:min(38vh,21rem);overflow:auto;overscroll-behavior:contain;padding:.2rem .5rem .35rem .2rem}
+#peer-live .peer-row:first-child{margin-top:0}
 .share-node[open]>button{margin-top:1rem}
 #public-enode:not([hidden]){display:block;background:var(--bg);border:1px solid var(--line);border-radius:.65rem;margin-top:1rem;padding:.85rem;line-height:1.6}
 .share-node button{width:fit-content}

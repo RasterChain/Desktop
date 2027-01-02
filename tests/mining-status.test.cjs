@@ -153,6 +153,28 @@ async function exercise(context, viewport, captures) {
   assert.equal(await page.evaluate(()=>window.lastPeer.value),await item("public-enode").textContent());
   await page.evaluate(()=>window.scrollTo(0,0));
   await capture("public-peer");
+  const toggle=page.locator("#connected-peers summary");
+  assert.equal(await item("peer-count").textContent(),"1");
+  assert.ok(await item("peer-live").isHidden());
+  const large={...running({peers:"128"}),network:{listening:true,port:30303,selfKey:"b".repeat(128),peers:Array.from({length:128},(_,i)=>({
+    id:(i+1).toString(16).padStart(64,"0"),address:"192.0.2."+(i+1)+":30303",inbound:i%2===0,
+    source:i%2?"discovered":"incoming",version:2,height:80,synced:true,connectedSeconds:91
+  }))}};
+  await setStatus(large);
+  assert.equal(await item("peer-count").textContent(),"128");
+  assert.ok(await item("peer-live").isHidden());
+  await capture("peers-collapsed");
+  await toggle.press("Enter");
+  await item("peer-live").waitFor();
+  assert.ok(await item("peer-live").evaluate(el=>el.scrollHeight>el.clientHeight && el.clientHeight<innerHeight*.45 && el.scrollWidth<=el.clientWidth));
+  await capture("peers-expanded");
+  await item("peer-live").evaluate(el=>el.scrollTop=el.scrollHeight);
+  await setStatus(large);
+  assert.ok(await item("peer-live").evaluate(el=>el.scrollTop>0));
+  await toggle.press("Space");
+  assert.ok(await item("peer-live").isHidden());
+  await setStatus({...large,network:{...large.network,peers:large.network.peers.slice(0,1)}});
+  await toggle.click();
   await capture("peers");
   await page.locator("#peer-live button").click();
   await page.waitForFunction(()=>window.lastPeer?.action==="disconnect");

@@ -386,7 +386,9 @@ function paintNetwork(state,active) {
   const age=Math.floor(Date.now()/1000)-h?.headTime;
   updateText('node-age',!Number.isFinite(age)?'—':age<0?'Ahead of clock':age<60?age+' s':age<3600?Math.floor(age/60)+' min':Math.floor(age/3600)+' h');
   updateText('node-hash',h?.headHash??'—');
-  updateText('node-count',String(n?.peers.length??h?.peers??'—'));
+  const count=String(n?.peers.length??h?.peers??'—');
+  updateText('node-count',count);
+  updateText('peer-count',active?count:'0');
   updateText('node-directions',n?inbound+' / '+(n.peers.length-inbound):'—');
   updateText('node-listening',n?(n.listening?'TCP '+n.port:'Off'):active?'Unavailable':'Stopped');
   for(const id of ['incoming','mine-incoming','official']) get(id).disabled=active||busy;

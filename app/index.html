@@ -145,7 +145,10 @@
       <details><summary>Node details</summary><p>Chain ID 45780</p><p>Head hash</p><code id="node-hash">—</code><p>Local RPC · 127.0.0.1:18545</p></details>
     </section>
     <section id="peers" role="tabpanel" aria-labelledby="peers-tab" hidden>
-      <article><h2>Connected peers</h2><div id="peer-live"></div></article>
+      <article><details id="connected-peers">
+        <summary>Connected peers <span id="peer-count">—</span></summary>
+        <div id="peer-live" role="region" aria-label="Connected peer list" tabindex="0"></div>
+      </details></article>
       <article><details class="share-node"><summary>Share your node</summary>
         <p>Your public enode includes your node key, IPv4 address and TCP port. Opening this panel checks your public IPv4 with ipify. It does not test incoming connections.</p>
         <code id="public-enode" hidden></code>
