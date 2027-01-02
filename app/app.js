@@ -634,6 +634,7 @@ function paintUpdates() {
   const message = rasterMessage(updateState?.message, updateState?.message ? 'Check the update status and try again.' : '');
   get('updates-message').hidden = !message;
   updateText('updates-message', message);
+  get('updates-help').hidden=manual && Boolean(message);
   updateText('updates-help', manual ? 'Download and install updates from GitHub Releases.' :
     'Installation starts only when you choose Install update.');
   get('updates-warning').hidden = !ready && !manual;

@@ -358,6 +358,7 @@ async function updatesSmoke(page, viewport, captures) {
   await focusedAction("updates-releases", "Enter");
   await page.waitForFunction(() => window.rendererFixture.calls.includes("updates:releases"));
   await checkUpdatesLayout(page);
+  assert.equal(await item("updates-help").isHidden(),true);
   await capture("updates-manual");
 }
 
@@ -752,6 +753,7 @@ async function walletSmoke(context, viewport, captures) {
   await shown("w-open");
   await textIs("w-address", fixture.second);
   await shown("w-retry");
+  assert.ok(await item("w-pending").evaluate(el=>el.getBoundingClientRect().bottom<=document.querySelector("#w-open .columns").getBoundingClientRect().top));
   await captureThemes("pending",true);
   await click("w-copy");
   await shown("w-message");
