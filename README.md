@@ -12,21 +12,26 @@ Manage XRC, run an archive node and explore RasterChain Mainnet from one app for
 | Explorer | Look up blocks, included transactions and addresses on your own node. |
 | Mining | Choose RasterPool or Solo, select NVIDIA devices and confirm the payout address and temperature cutoff. |
 
-Desktop v1.0.7 connects to Mainnet 45780 and includes the [RasterChain v1.0.7 command-line client](https://github.com/RasterChain/RasterChain). The two applications have independent version numbers. Desktop uses a control pipe to stop its client when you quit.
+Desktop connects to RasterChain Mainnet and includes its own node and miner. You only need a [separate CLI download](https://github.com/RasterChain/RasterChain/releases) if you want to run it independently.
 
 > **Evaluation build** · The packages are unsigned and independent wallet review is pending. Keep real funds out of evaluation builds.
 
 ## Install
 
-**Windows** — Download `RasterChain-Desktop-Setup-1.0.7-x64.exe` from [Releases](https://github.com/RasterChain/Desktop/releases), open it, and choose Install. Open RasterChain from your Start menu.
+Open [Desktop releases](https://github.com/RasterChain/Desktop/releases), find **Latest** and expand **Assets**. Download one package and the matching `SHA256SUMS` from that same release. In the names below, `<version>` stands for the release number without the leading `v`.
 
-**Debian or Ubuntu** — Download `rasterchain-desktop_1.0.7_amd64.deb`, then open a terminal in the download folder and run the following command.
+| Platform | File |
+| --- | --- |
+| Windows x64 installer | `RasterChain-Desktop-Setup-<version>-x64.exe` |
+| Debian or Ubuntu x64 installer | `rasterchain-desktop_<version>_amd64.deb` |
+| Windows x64 portable | `RasterChain-Desktop-windows-amd64.zip` |
+| Linux x64 portable | `RasterChain-Desktop-linux-amd64.zip` |
 
-```sh
-sudo apt install ./rasterchain-desktop_1.0.7_amd64.deb
-```
+Before installing, compare the SHA-256 hash of the downloaded file with its entry in `SHA256SUMS`. Use `Get-FileHash` in PowerShell or `sha256sum` on Linux followed by the actual filename. Stop if the hashes differ. Source code ZIPs are for developers.
 
-Open RasterChain from the applications menu as your regular user. For portable versions, extract the entire ZIP before launching RasterChain. Keep the resources folder with the executable. These builds are unsigned. Compare your file with the release checksums before installing.
+- **Windows** — Open the verified installer, choose **Install**, then launch RasterChain from the Start menu.
+- **Debian or Ubuntu** — In the download folder, type `sudo apt install ./rasterchain-desktop_` and press Tab to complete the filename. Confirm it matches your download before pressing Enter. Launch RasterChain as your regular user from the applications menu.
+- **Portable** — Extract the entire ZIP into a fresh folder. Keep the resources folder beside the executable.
 
 ## Settings and locking
 
