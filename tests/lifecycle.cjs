@@ -54,7 +54,7 @@ function pipeChild(directory, behavior) {
 }
 
 function candidateFiles() {
-  assert.equal(process.platform, "linux", "Use the dedicated Linux Cloud workspace");
+  assert.equal(process.platform, "linux", "Run the lifecycle tests on Linux.");
   assert.ok(process.env.CANDIDATE, "Set CANDIDATE to the standalone Desktop source root");
   const candidate = path.resolve(process.env.CANDIDATE);
   const source = path.join(candidate, "app");
