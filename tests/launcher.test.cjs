@@ -88,6 +88,13 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   const sampleCalls=()=>rpcCalls.filter(r=>r.method==="xrc_miningStatus");
   const fakeRequire = name => {
     if (name==="electron") return electron;
+    // Electron 45.8.3 does not expose secp256k1 through node:crypto.
+    if (name==="node:crypto" || name==="crypto") return {...require(name),ECDH:{
+      convertKey(...args) {
+        if (args[1]==="secp256k1") throw Error("Failed to get EC_GROUP");
+        return require(name).ECDH.convertKey(...args);
+      }
+    }};
     if (name==="./package.json") return profile;
     if (name==="node:child_process") return {execFile:()=>assert.fail("hardware access"),spawn:(_,a)=>{
       args=a;
@@ -133,6 +140,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   for (const ip of ["0.0.0.0","224.0.0.1","[::]","[ff02::1]","[::ffff:224.0.0.1]"]) {
     await assert.rejects(invoke("peer",{action:"validate",peers:[address.replace("192.0.2.2",ip)]}),/numeric IP/);
   }
+  await assert.rejects(invoke("peer",{action:"validate",peers:[address.replace(/[a-f0-9]{128}/,"0".repeat(128))]}),/Invalid peer public key/);
   await assert.rejects(invoke("peer",{action:"validate",peers:[address,other]}),/IP and port combination/);
   await assert.rejects(invoke("peer",{action:"validate",peers:[address,address]}),/different public key/);
   await assert.rejects(invoke("peer",{action:"validate",peers:[address+"\n-abc"]}),/numeric IP/);
@@ -215,6 +223,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   await invoke("start",{mode:"node",reportMining:true,incoming:true});
   assert.equal(args[args.indexOf("--listen")+1],"0.0.0.0:30303");
   assert.equal(args[args.indexOf("--rpc")+1],"127.0.0.1:18545");
+  assert.equal(args.filter(x=>x==="--peer").length,2);
   assert.ok(!args.includes("--report-mining"));
   child.stderr.emit("data","Local RPC ready\n");
   const beforeNode=sampleCalls().length;

@@ -123,8 +123,9 @@ function validPeer(endpoint) {
     throw new Error("Use a RasterChain enode with a numeric IP and port.");
   }
   const key=endpoint.slice(8,136).toLowerCase();
-  try { require("node:crypto").ECDH.convertKey("04"+key,"secp256k1","hex","hex","uncompressed"); }
-  catch { throw Error("Use a RasterChain enode with a numeric IP and port."); }
+  // Electron's crypto backend lacks secp256k1. Validate the full public point with ethers.
+  try { require("ethers").SigningKey.computePublicKey("0x04"+key,true); }
+  catch { throw Error("Invalid peer public key. Check the enode address in Node → Peers."); }
   let ip=parsed[2] || new URL("http://["+parsed[1]+"]").hostname.slice(1,-1);
   const mapped=ip.match(/^::ffff:([a-f0-9]+):([a-f0-9]+)$/);
   if(mapped) ip=mapped.slice(1).flatMap(s=>[parseInt(s,16)>>8,parseInt(s,16)&255]).join(".");

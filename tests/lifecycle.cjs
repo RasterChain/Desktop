@@ -194,7 +194,7 @@ async function launch(directory, behavior = "normal") {
         if (!bundled) return {createChainView: boundary("chain RPC")};
         break;
       case "ethers":
-        if (!bundled) return {getAddress: boundary("mining")};
+        if (!bundled) return {SigningKey:createRequire(path.join(source,"main.cjs"))("ethers").SigningKey, getAddress: boundary("mining")};
         break;
       case "http":
       case "https": return {...require(name), request: network, get: network, createServer: network};
