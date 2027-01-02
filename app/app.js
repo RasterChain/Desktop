@@ -5,6 +5,9 @@ let busy = false;
 let current = null;
 let requestID = 0;
 let actionError = '';
+let closing = false;
+let closingFocus;
+let closingWalletWasVisible = false;
 const viewStack=[];
 let returning=false;
 let priorClientState;
@@ -50,6 +53,77 @@ function rasterMessage(error, fallback = '') {
   return message;
 }
 window.rasterMessage = rasterMessage;
+
+function showClosing(progress) {
+  const view = get('closing-view');
+  const wallet = get('wallet');
+  if (progress?.finished === true) {
+    if (!closing) return;
+    view.hidden = true;
+    closing = false;
+    document.body.classList.remove('client-closing');
+    for (const region of document.querySelectorAll('body > aside, body > main')) region.inert = false;
+    wallet.hidden = !closingWalletWasVisible;
+    const activeTab = document.querySelector('[data-view][aria-current]');
+    const focus = closingFocus?.getClientRects().length && !closingFocus.disabled ? closingFocus : activeTab;
+    focus?.focus({preventScroll:true});
+    closingFocus = null;
+    if (closingWalletWasVisible) window.dispatchEvent(new CustomEvent('raster-view', {detail:'wallet'}));
+    void refresh();
+    return;
+  }
+  if (!progress || typeof progress.title !== 'string') return;
+  const first = !closing;
+  if (first) {
+    closing = true;
+    ++requestID;
+    ++updateRevision;
+    if (explorerLoading) { cancelExplorerLookup(); paintExplorerControls(); }
+    closingFocus = document.activeElement;
+    closingWalletWasVisible = !wallet.hidden;
+    wallet.hidden = true;
+    for (const region of document.querySelectorAll('body > aside, body > main')) region.inert = true;
+    for (const field of document.querySelectorAll('[data-secret]')) {
+      field.value = '';
+      if (field instanceof HTMLInputElement) field.type = 'password';
+    }
+    get('w-words').replaceChildren();
+    window.dispatchEvent(new CustomEvent('raster-view', {detail:'closing'}));
+    document.body.classList.add('client-closing');
+  }
+  updateText('closing-title', rasterMessage(progress.title, 'Closing safely'));
+  updateText('closing-help', progress.slow ? 'Finishing safely is taking longer than usual. Keep Desktop open.' :
+    'Keep Desktop open while it finishes.');
+  const steps = (Array.isArray(progress.rows) ? progress.rows : []).slice(0, 12).map(row => {
+    const step = document.createElement('li');
+    const label = document.createElement('strong');
+    label.textContent = rasterMessage(row?.label, 'Closing step');
+    const status = document.createElement('span');
+    status.className = 'closing-step-state';
+    status.dataset.state = ['done', 'error'].includes(row?.state) ? row.state : 'pending';
+    status.textContent = {pending:'Pending', done:'Done', error:'Error'}[status.dataset.state];
+    step.append(label, status);
+    const detail = rasterMessage(row?.detail);
+    if (detail) {
+      const explanation = document.createElement('small');
+      explanation.textContent = detail;
+      step.append(explanation);
+    }
+    return step;
+  });
+  get('closing-steps').replaceChildren(...steps);
+  const error = progress.error ? rasterMessage(progress.error, 'Desktop encountered a problem while closing.') : '';
+  get('closing-error').hidden = !error;
+  updateText('closing-error', error);
+  view.hidden = false;
+  if (first) view.focus({preventScroll:true});
+}
+
+window.addEventListener('keydown', event => {
+  if (!closing || !(['Escape','BrowserBack','Tab'].includes(event.key) || (event.altKey && event.key === 'ArrowLeft'))) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 const dismissedBanners = new Map();
 function banner(id, text) {
@@ -241,7 +315,7 @@ function paint(state) {
 }
 
 async function refresh() {
-  if (busy) return;
+  if (busy || closing) return;
   const id = ++requestID;
   try {
     const state = await api.status();
@@ -260,7 +334,7 @@ async function refresh() {
 }
 
 async function act(action, fallback = 'Could not complete the client action. Try again.') {
-  if (busy) return;
+  if (busy || closing) return;
   busy = true;
   ++requestID;
   actionError = '';
@@ -366,6 +440,7 @@ get('detect').onclick = () => act(async()=>{
   updateEligibility();
 }, 'Could not detect NVIDIA devices. Check the driver and try again.');
 for (const button of document.querySelectorAll('[data-view]')) button.onclick = ()=>{
+  if (closing) return;
   const previous=document.querySelector('[data-view][aria-current]')?.dataset.view;
   if (previous && previous!==button.dataset.view) {
     if(!returning) {
@@ -441,7 +516,7 @@ function paintUpdates() {
 }
 
 async function refreshUpdates() {
-  if (!updatesAvailable || get('updates').hidden || document.hidden || updateAction || updateReading) return;
+  if (closing || !updatesAvailable || get('updates').hidden || document.hidden || updateAction || updateReading) return;
   const revision = updateRevision;
   updateReading = true;
   try {
@@ -462,7 +537,7 @@ async function refreshUpdates() {
 }
 
 async function manageUpdates(action, fallback) {
-  if (updateAction) return;
+  if (closing || updateAction) return;
   updateRevision++;
   updateAction = action;
   updateError = '';
@@ -559,7 +634,7 @@ function showExplorerResult(entry) {
 }
 
 async function explore(query) {
-  if (explorerPhase !== 'running' || explorerLoading || get('explorer').hidden) return;
+  if (closing || explorerPhase !== 'running' || explorerLoading || get('explorer').hidden) return;
   const revision = ++explorerRevision;
   const scroll = window.scrollY;
   explorerLoading = true;
@@ -634,6 +709,7 @@ get('public-explorer').onclick = async () => {
 let sessionRevision=0;
 let displayedSessions='';
 async function renderSessions(action='list') {
+  if (closing) return;
   if (!api.sessions || get('mining').hidden) return;
   const revision=++sessionRevision;
   try {
@@ -675,6 +751,7 @@ async function renderSessions(action='list') {
   }
 }
 async function openPublic(target){
+  if (closing) return;
   try { await api.openExplorer(target); }
   catch { notice('Could not open the web explorer. Check your default browser.'); }
 }
@@ -700,6 +777,7 @@ get('mining').addEventListener('input',miningSummary);
 get('mining').addEventListener('change',miningSummary);
 
 function pageBack(){
+  if (closing) return;
   if(!get('wallet').hidden && window.walletBack?.()) return;
   if(!get('explorer').hidden && explorerLoading) {cancelExplorerLookup();paintExplorerControls();return;}
   if(!get('explorer').hidden && explorerResult?.query){backExplorer();return;}
@@ -735,7 +813,7 @@ setInterval(refresh,2500);
 const settingsFields={tray:'tray',startup:'startup',lockMinimize:'lock-minimize',lockBlur:'lock-blur',timeout:'timeout'};
 let changingSetting=false;
 async function changeSetting(name,value){
-  if (changingSetting) return;
+  if (closing || changingSetting) return;
   changingSetting=true;
   const status=get('settings-message');
   const controls=[...get('settings').querySelectorAll('button,input,select')];
@@ -840,7 +918,7 @@ if(typeof api.settings==="function"){
   }
 
   async function refresh() {
-    if (page.hidden || document.hidden || reading || action) return;
+    if (closing || page.hidden || document.hidden || reading || action) return;
     const requested = revision;
     reading = true;
     try {
@@ -857,7 +935,7 @@ if(typeof api.settings==="function"){
   }
 
   async function apply(change, fallback) {
-    if (action) return;
+    if (closing || action) return;
     ++revision;
     action = change;
     actionError = '';
@@ -886,3 +964,5 @@ if(typeof api.settings==="function"){
   setInterval(refresh, 2500);
   void refresh();
 })();
+
+api.onClosing?.(showClosing);

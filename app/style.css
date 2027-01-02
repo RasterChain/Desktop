@@ -348,3 +348,13 @@ header+.dismissible:not(:has(>[hidden])),header~.dismissible:not(:has(>[hidden])
  .gpu-labels{display:none}
  .gpu-reading span:last-child::before{content:"Temp / cutoff  ";color:var(--muted);font-size:.82rem}
 }
+body.client-closing{overflow:hidden}
+#closing-view{position:fixed;inset:0;z-index:100;display:grid;place-items:safe center;overflow:auto;overscroll-behavior:contain;background:var(--bg);padding:clamp(1rem,4vw,3rem)}
+.closing-card{width:min(100%,36rem);min-width:0;padding:clamp(1.2rem,4vw,2.4rem);background:var(--panel);border:1px solid var(--line);border-radius:1.25rem;overflow-wrap:anywhere}
+.closing-card h1{margin-block:1.5rem .45rem}
+#closing-steps{padding:0;margin:1.25rem 0 0;list-style:none}
+#closing-steps li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.2rem 1rem;padding:.8rem 0;border-top:1px solid var(--line)}
+#closing-steps small{grid-column:1/-1;color:var(--muted);font-size:.9rem}
+.closing-step-state{font-size:.85rem;color:var(--muted)}
+.closing-step-state[data-state="done"]{color:var(--mint)}
+#closing-error{border-inline-start:.2rem solid var(--mint);padding:.65rem .8rem;background:var(--soft);color:var(--text)}

@@ -41,9 +41,19 @@ function pipeChild(directory, behavior) {
   const watchdog = setTimeout(() => { process.exitCode = 91; process.stdin.destroy(); }, 8000);
   process.stdin.on("end", () => {
     fs.writeFileSync(marker(directory, "pipe-eof"), "EOF");
-    if (behavior !== "stubborn") clearTimeout(watchdog);
+    if (behavior === "slow") {
+      const drain = setInterval(() => {
+        if (fs.existsSync(marker(directory,"release-child")) || process.exitCode === 91) {
+          clearInterval(drain);
+          clearTimeout(watchdog);
+        }
+      },10);
+    } else {
+      clearTimeout(watchdog);
+      if (behavior === "close-error") process.exitCode = 23;
+    }
   });
-  process.stdin.on("data", bytes=>fs.writeFileSync(marker(directory,"control"),bytes));
+  process.stdin.on("data", bytes=>fs.appendFileSync(marker(directory,"control"),bytes));
   process.stdin.resume();
   fs.writeFileSync(marker(directory, "child-ready"), "ready");
   if (behavior === "unexpected") {
@@ -63,7 +73,7 @@ function candidateFiles() {
   const read = name => archive ? asar.extractFile(archive, name).toString() :
     fs.readFileSync(path.join(source, name), "utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version, "1.0.5");
+  assert.equal(profile.version, "1.0.6");
   if (archive) assert.match(profile.coreSha256, /^[0-9a-f]{64}$/);
   profile.coreSha256 = createHash("sha256").update(dummyBinary).digest("hex");
   return {source, read, profile, bundled: Boolean(archive)};
@@ -76,10 +86,14 @@ async function launch(directory, behavior = "normal") {
   const handlers = new Map();
   const children = [];
   const notifications = [];
+  const closing = [], dialogs = [];
+  let acknowledge;
+  const acknowledged = new Promise(resolve=>{acknowledge=()=>resolve({response:0});});
   let sourceDiagnostics;
   if (!bundled) sourceDiagnostics = createRequire(path.join(source, "main.cjs"))("./diagnostics.cjs");
   let locks = 0;
   let quitRequests = 0;
+  let exits = 0;
   let window;
   let completeQuit;
   let resolveWindow;
@@ -90,7 +104,10 @@ async function launch(directory, behavior = "normal") {
     mainFrame: {url: "rasterapp://desktop/index.html"},
     isDestroyed: () => false,
     setWindowOpenHandler() {},
-    send: name => notifications.push(name)
+    send(name,data) {
+      notifications.push(name);
+      if (name === "raster:closing") closing.push(structuredClone(data));
+    }
   });
   const app = Object.assign(new EventEmitter(), {
     setName() {}, enableSandbox() {}, disableHardwareAcceleration() {},
@@ -101,8 +118,9 @@ async function launch(directory, behavior = "normal") {
     quit() {
       quitRequests++;
       let prevented = false;
-      app.emit("before-quit", {preventDefault() { prevented = true; }});
+      app.emit("before-quit", {preventDefault() { prevented = true; },get defaultPrevented(){return prevented;}});
       if (!prevented) {
+        exits++;
         app.emit("will-quit");
         completeQuit();
       }
@@ -113,7 +131,13 @@ async function launch(directory, behavior = "normal") {
     app, powerMonitor,
     Menu: {setApplicationMenu() {}},
     ipcMain: {handle: (name, fn) => handlers.set(name, fn)},
-    dialog: {showErrorBox() { assert.fail("Packaged launcher failed to open"); }},
+    dialog: {
+      showErrorBox() { assert.fail("Packaged launcher failed to open"); },
+      showMessageBox(...args) {
+        dialogs.push({options:args.at(-1),exitCode:children[0]?.child.exitCode});
+        return acknowledged;
+      }
+    },
     session: {fromPartition:()=>({protocol:{handle(scheme){assert.equal(scheme,"rasterapp");}},
       webRequest: {onBeforeRequest() {}}, setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {}
     })},
@@ -121,7 +145,24 @@ async function launch(directory, behavior = "normal") {
       constructor() { super(); window = this; }
       webContents = web;
       isDestroyed() { return false; }
-      hide() {}
+      visible = true;
+      minimized = false;
+      isVisible() {return this.visible;}
+      isMinimized() {return this.minimized;}
+      restore() {this.minimized=false;this.visible=true;}
+      show() {this.visible=true;}
+      hide() {this.visible=false;}
+      focus() {}
+      close() {
+        let prevented = false;
+        this.emit("close",{preventDefault(){prevented=true;},get defaultPrevented(){return prevented;}});
+        if (!prevented) {
+          this.visible=false;
+          this.emit("closed");
+          app.emit("window-all-closed");
+        }
+        return prevented;
+      }
       loadURL() { resolveWindow(); }
     }
   };
@@ -188,7 +229,7 @@ async function launch(directory, behavior = "normal") {
   const timers = new Map();
   let now = 0;
   const setTimer = (action, ms) => {
-    const handle = {};
+    const handle = {unref(){return this;}};
     timers.set(handle, {action, due: now + ms});
     return handle;
   };
@@ -211,9 +252,10 @@ async function launch(directory, behavior = "normal") {
   await windowLoaded;
   const sender = {sender: web, senderFrame: web.mainFrame};
   return {
-    app, web, window, powerMonitor, children, notifications, advance, quit, bundled,
+    app, web, window, powerMonitor, children, notifications, closing, dialogs, acknowledge, advance, quit, bundled,
     get locks() { return locks; },
     get quitRequests() { return quitRequests; },
+    get exits() { return exits; },
     invoke: (name, input) => handlers.get(`raster:${name}`)(sender, input)
   };
 }
@@ -230,6 +272,36 @@ async function runWorker(directory) {
   const launcher = await launch(directory);
   await start(launcher, directory);
   fs.writeFileSync(marker(directory, "launcher-ready"), "ready");
+}
+
+function assertProgress(launcher,title,slow=false) {
+  const progress=launcher.closing.at(-1);
+  assert.equal(progress?.title,title);
+  assert.equal(progress.slow,slow);
+  assert.ok(progress.rows.length>0);
+  assert.ok(progress.rows.some(item=>item.state==="pending"));
+  for (const item of progress.rows) {
+    assert.ok(typeof item.label==="string" && item.label.length>0);
+    assert.ok(["pending","done","error"].includes(item.state));
+    assert.equal(typeof item.detail,"string");
+  }
+}
+
+async function verifyDrain(launcher,directory,item,title) {
+  await waitForMarker(directory,"pipe-eof");
+  assert.deepEqual(fs.readFileSync(marker(directory,"control")),Buffer.from([1]));
+  assertProgress(launcher,title);
+  launcher.advance(120000);
+  await delay(10);
+  assertProgress(launcher,title,true);
+  assert.equal(item.child.killed,false);
+  assert.equal(item.child.exitCode,null);
+  assert.equal(item.child.signalCode,null);
+  assert.equal(launcher.window.isVisible(),true);
+  assert.equal(readState(directory).dirty,true);
+  assert.equal(eventTypes(directory).includes("client-forced-stop"),false);
+  assert.equal(launcher.dialogs.length,0);
+  assert.equal(launcher.exits,0);
 }
 
 if (process.argv[2] === "--pipe-child") {
@@ -251,7 +323,6 @@ if (process.argv[2] === "--pipe-child") {
     const lock = launcher.web.listeners("did-start-loading")[0];
     assert.equal(typeof lock, "function");
     assert.ok(launcher.web.listeners("destroyed").includes(lock));
-    assert.ok(launcher.app.listeners("before-quit").includes(lock));
     launcher.web.emit("did-start-loading");
     launcher.web.emit("destroyed");
     if (!launcher.bundled) assert.equal(launcher.locks, 5);
@@ -290,23 +361,78 @@ if (process.argv[2] === "--pipe-child") {
     await reopened.quit;
   });
 
-  test("forced shutdown waits for the timeout and records the interrupted exit", {timeout: 12000}, async t => {
+  test("slow quit stays visible, ignores repeated quits and never kills a draining client", {timeout: 12000}, async t => {
     const directory = fixtureDirectory(t);
-    const launcher = await launch(directory, "stubborn");
+    const launcher = await launch(directory, "slow");
     const child = await start(launcher, directory);
+    launcher.window.hide();
     launcher.app.quit();
-    await waitForMarker(directory, "pipe-eof");
-    launcher.advance(89999);
-    assert.equal(child.child.signalCode, null);
-    assert.equal(child.child.exitCode, null);
-    assert.equal(launcher.quitRequests, 1);
-    assert.equal(eventTypes(directory).includes("client-forced-stop"), false);
-    launcher.advance(1);
+    await verifyDrain(launcher,directory,child,"Closing safely");
+    launcher.app.quit();
+    launcher.app.quit();
+    assert.equal(launcher.quitRequests,3);
+    assert.equal(launcher.exits,0);
+    assert.equal(readState(directory).dirty,true);
+    assert.equal(child.child.killed,false);
+    fs.writeFileSync(marker(directory,"release-child"),"done");
     await launcher.quit;
-    assert.deepEqual(await child.closed, [null, "SIGKILL"]);
-    assert.ok(eventTypes(directory).includes("client-forced-stop"));
-    assert.equal(readState(directory).dirty, true);
+    assert.deepEqual(await child.closed,[0,null]);
+    assert.equal(launcher.quitRequests,4);
+    assert.equal(launcher.exits,1);
+    assert.deepEqual(eventTypes(directory),["desktop-start","node-start","node-stop","desktop-stop"]);
+    assert.equal(readState(directory).dirty,false);
     assert.equal(launcher.children.length, 1);
+  });
+
+  test("ordinary window close waits for the client with the progress window visible",{timeout:12000},async t=>{
+    const directory=fixtureDirectory(t);
+    const launcher=await launch(directory,"slow");
+    const child=await start(launcher,directory);
+    assert.equal(launcher.window.close(),true);
+    await verifyDrain(launcher,directory,child,"Closing safely");
+    const before=launcher.quitRequests;
+    fs.writeFileSync(marker(directory,"release-child"),"done");
+    await launcher.quit;
+    assert.deepEqual(await child.closed,[0,null]);
+    assert.equal(launcher.quitRequests,before+1);
+    assert.equal(readState(directory).dirty,false);
+  });
+
+  test("a failed child close waits for acknowledgment before exiting",{timeout:12000},async t=>{
+    const directory=fixtureDirectory(t);
+    const launcher=await launch(directory,"close-error");
+    const child=await start(launcher,directory);
+    launcher.app.quit();
+    assert.deepEqual(await child.closed,[23,null]);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(launcher.dialogs.length,1);
+    assert.equal(launcher.dialogs[0].exitCode,23);
+    assert.equal(launcher.quitRequests,1);
+    assert.equal(launcher.exits,0);
+    assert.ok(launcher.closing.some(p=>p.error || p.rows.some(r=>r.state==="error")));
+    assert.ok(eventTypes(directory).includes("node-error"));
+    assert.equal(eventTypes(directory).includes("node-stop"),false);
+    launcher.acknowledge();
+    await launcher.quit;
+    assert.equal(launcher.quitRequests,2);
+    assert.equal(launcher.exits,1);
+  });
+
+  test("an unsuccessful Stop reports an error only after exit, keeping Desktop open",{timeout:12000},async t=>{
+    const directory=fixtureDirectory(t);
+    const launcher=await launch(directory,"close-error");
+    const child=await start(launcher,directory);
+    child.child.stderr.emit("data","2027/01/01 18:10:10 Local RPC ready\n");
+    const status=await launcher.invoke("stop");
+    assert.equal(child.child.exitCode,23);
+    assert.equal(status.state,"error");
+    assert.ok(status.error);
+    assert.doesNotMatch(status.error,/RPC ready|2027|SIGKILL/);
+    assert.ok(eventTypes(directory).includes("node-error"));
+    assert.equal(launcher.dialogs.length,0);
+    assert.equal(launcher.quitRequests,0);
+    launcher.app.quit();
+    await launcher.quit;
   });
 
   test("unexpected child exit records failure and never starts a replacement", {timeout: 12000}, async t => {
@@ -347,18 +473,39 @@ if (process.argv[2] === "--pipe-child") {
   });
 }
 if (!process.argv.includes("--pipe-child") && !process.argv.includes("--desktop-worker")) {
-  test("timed-out Stop reports recovery guidance without appending an unrelated log line",async t=>{
+  test("quit during an existing Stop joins one drain and never reopens the UI",{timeout:12000},async t=>{
     const directory=fixtureDirectory(t);
-    const launcher=await launch(directory,"stubborn");
+    const launcher=await launch(directory,"slow");
     const item=await start(launcher,directory);
-    item.child.stderr.emit("data","2027/01/01 18:10:10 Local RPC ready\n");
     const stopped=launcher.invoke("stop");
     await waitForMarker(directory,"pipe-eof");
-    launcher.advance(90000);
+    launcher.app.quit();
+    launcher.app.quit();
+    await verifyDrain(launcher,directory,item,"Closing safely");
+    fs.writeFileSync(marker(directory,"release-child"),"done");
+    await Promise.all([stopped,launcher.quit]);
+    assert.deepEqual(await item.closed,[0,null]);
+    assert.equal(launcher.exits,1);
+    assert.equal(launcher.closing.some(frame=>frame.finished),false);
+    assert.equal(launcher.children.length,1);
+  });
+
+  test("slow Stop stays pending until clean exit and keeps the app open",{timeout:12000},async t=>{
+    const directory=fixtureDirectory(t);
+    const launcher=await launch(directory,"slow");
+    const item=await start(launcher,directory);
+    item.child.stderr.emit("data","2027/01/01 18:10:10 Local RPC ready\n");
+    let resolved=false;
+    const stopped=launcher.invoke("stop").then(status=>{resolved=true;return status;});
+    await verifyDrain(launcher,directory,item,"Stopping safely");
+    assert.equal(resolved,false);
+    assert.equal(launcher.quitRequests,0);
+    fs.writeFileSync(marker(directory,"release-child"),"done");
     const status=await stopped;
-    assert.equal(status.state,"error");
-    assert.match(status.error,/90 seconds/);
-    assert.doesNotMatch(status.error,/RPC ready|2027|SIGKILL/);
+    assert.deepEqual(await item.closed,[0,null]);
+    assert.equal(status.state,"stopped");
+    assert.equal(status.error,null);
+    assert.equal(launcher.quitRequests,0);
     assert.ok(status.logs.some(line=>line.includes("Local RPC ready")));
     launcher.app.quit();
     await launcher.quit;

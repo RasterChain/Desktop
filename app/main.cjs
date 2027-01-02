@@ -60,7 +60,7 @@ app.commandLine.appendSwitch("disable-background-networking");
 app.commandLine.appendSwitch("no-proxy-server");
 app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1");
 
-let win, active, inventory, quitting = false;
+let win, active, inventory, inventoryDrained, requestQuit, quitting = false, allowExit = false;
 const status = {state: "stopped", mode: "node", height: null, mining: null, logs: [], error: null};
 
 function deviceID(value) {
@@ -79,6 +79,7 @@ function devices() {
   return new Promise((resolve, reject) => {
     inventory = execFile(smi, args, {env: childEnv, windowsHide: true, shell: false, timeout: 3000, maxBuffer: 32768}, (err, text, stderr) => {
       inventory = null;
+      inventoryDrained?.();
       if (err) {
         const code=err.code;
         const message=err.killed ? "NVIDIA device detection timed out. Wait a moment and retry." :
@@ -213,6 +214,7 @@ async function start(options) {
   const run = active = {proc, ready: false, stopping: false,
     selection:kind === "miner" ? {ids:options.gpus.map(deviceID),cutoff:options.cutoff} : null};
   proc.stdin?.on("error", () => {
+    if (active === run && run.stopping) run.reportPipeError?.();
     if (active === run && !run.stopping) status.error = "The client control pipe closed unexpectedly.";
   });
   let partial = "";
@@ -225,24 +227,23 @@ async function start(options) {
     if (active === run) status.error = "Could not control the bundled client. Check permissions and driver files.";
   });
   run.closed = new Promise(resolve => proc.once("close", (code, signal) => {
-    clearTimeout(run.deadline);
     if (active === run) {
       logLine(run, partial);
       active = null;
       status.mining = null;
       status.reportMining = false;
-      if (kind === "miner") historyStore.finish(run.forced ? "forced" : run.stopping && code === 0 ? "stopped" : "error");
+      if (kind === "miner") historyStore.finish(run.stopping && code === 0 ? "stopped" : "error");
       status.health = null;
-      diagnostics.record(kind + (run.stopping && code === 0 && !run.forced ? "-stop" : "-error"));
+      diagnostics.record(kind + (run.stopping && code === 0 ? "-stop" : "-error"));
       status.height = null;
-      if (run.stopping && code === 0 && !run.forced) {
+      if (run.stopping && code === 0) {
         status.state = "stopped";
         status.error = null;
       } else {
         status.state = "error";
         const detail = status.logs.slice(-4).join(" ");
-        status.error = run.forced ?
-          "The node did not stop within 90 seconds and was forced to close. Restart the node to resume syncing." :
+        status.error = run.stopping ?
+          "The local client exited with an error. Check Logs before restarting." :
           /address already in use|only one usage of each socket/i.test(detail) ?
           "Port 18545 is busy. Close the other local node before starting again." :
           /no space left|disk full/i.test(detail) ?
@@ -265,14 +266,10 @@ async function stop() {
     Object.assign(status, {state: "stopping", error: null, mining: null});
     // The core stops on a single control byte or EOF. Send both so shutdown
     // does not depend on when the OS releases its final pipe handle.
-    run.proc.stdin?.end(Buffer.from([1]));
-    run.deadline = setTimeout(() => {
-      if (active === run) {
-        interrupted = run.forced = true;
-        diagnostics.record("client-forced-stop");
-        run.proc.kill("SIGKILL");
-      }
-    }, 90000);
+    try {
+      if (run.proc.stdin) run.proc.stdin.end(Buffer.from([1]));
+      else run.reportPipeError?.();
+    } catch { run.reportPipeError?.(); }
   }
   await run.closed;
   return status;
@@ -393,6 +390,7 @@ function show() {
   let transferDialog = false;
   const wallet = createVault(path.join(app.getPath("userData"), "wallet-45780"), payments,
     async quote => {
+      if (quitting || web.isDestroyed()) return false;
       transferDialog = true;
       try {
       const answer = await dialog.showMessageBox(win, {
@@ -428,7 +426,7 @@ function show() {
     dir:app.getPath("userData"), current:profile.version, kind,
     releases:()=>shell.openExternal(releasesURL),
     async install(file,version,recheck) {
-      if (walletCalls || confirming || inventory || quitting || interrupted || web.isDestroyed()) return false;
+      if (confirming || inventory || quitting || interrupted || web.isDestroyed()) return false;
       installing=true;
       try {
         const result=await dialog.showMessageBox(win,{
@@ -438,46 +436,176 @@ function show() {
           buttons:["Cancel","Close and install"], defaultId:0,cancelId:0,noLink:true
         });
         if (result.response!==1 || quitting || web.isDestroyed()) return false;
-        lockWallet();
-        if (active && (await stop()).state!=="stopped") throw Error();
-        await recheck();
-        if (quitting || interrupted || web.isDestroyed()) return false;
-        if (kind==="windows") {
-          await new Promise((resolve,reject)=>{
-            const child=spawn(file,["/WAITPID="+process.pid],{shell:false,detached:true,stdio:"ignore"});
-            child.once("error",reject);
-            child.once("spawn",()=>{child.unref();resolve();});
-          });
-        } else if (kind==="linux") {
-          if (await shell.openPath(file)) throw Error();
-        } else throw Error();
-        app.quit();
-        return true;
+        return await closeSafely(async()=>{
+          await recheck();
+          if (interrupted || web.isDestroyed()) throw Error();
+          if (kind==="windows") {
+            await new Promise((resolve,reject)=>{
+              const child=spawn(file,["/WAITPID="+process.pid],{shell:false,detached:true,stdio:"ignore"});
+              child.once("error",reject);
+              child.once("spawn",()=>{child.unref();resolve();});
+            });
+          } else if (kind==="linux") {
+            if (await shell.openPath(file)) throw Error();
+          } else throw Error();
+        });
       } finally { installing=false; }
     }
   });
   cliUpdates=createCliUpdates({dir:app.getPath("userData"),platform:process.platform,storage:safeStorage,
     bundled:{file:core,version:profile.coreVersion,sha256:profile.coreSha256}});
   if (app.isPackaged) { updates.start(); cliUpdates.start(); }
-  app.on("before-quit",cliUpdates.close);
-  app.on("before-quit",updates.close);
   powerMonitor.on("lock-screen", lockWallet);
   powerMonitor.on("suspend", lockWallet);
-  const settings=createSettings({app,win,Menu,Tray,kind,lock:lockWallet,
+  const settings=createSettings({app,win,Menu,Tray,kind,lock:()=>{if (!quitting) lockWallet();},
     timeout:minutes=>wallet.setTimeoutMinutes?.(minutes),quitting:()=>quitting,
-    confirming:()=>transferDialog || confirming || installing,platform:process.platform,env:process.env,
+    confirming:()=>transferDialog || confirming || installing || quitting,platform:process.platform,env:process.env,
     exe:process.execPath,icon:path.join(process.resourcesPath,"mark.png")});
   web.on("before-input-event",(_event,input)=>{if(input.type==="keyDown") wallet.activity?.();});
   web.on("did-start-loading", wallet.lock);
   web.on("destroyed", wallet.lock);
-  app.on("before-quit", wallet.lock);
+  // A Stop can become a Quit without a second signal to the same child.
+  // Only the child's close event completes its rows. Time changes the copy only.
+  let screen, slowTimer, closePromise, walletDrained, walletFailed=false;
+  function paintClose() {
+    if (!screen || web.isDestroyed()) return;
+    try { web.send("raster:closing", {...screen,rows:screen.rows.map(row=>({...row}))}); }
+    catch { /* The renderer may have exited. Still finish cleanup. */ }
+  }
+
+  function progress(title) {
+    if (!screen) {
+      screen={title,slow:false,rows:[]};
+      slowTimer=setTimeout(()=>{ if (screen) {screen.slow=true;paintClose();} },10000);
+    }
+    screen.title=title;
+    return screen;
+  }
+
+  function row(label,detail) {
+    const item={label,detail,state:"pending"};
+    screen.rows.push(item);
+    return (state,text)=>{item.state=state;item.detail=text;paintClose();};
+  }
+
+  function drainClient() {
+    const run=active;
+    if (!run) return Promise.resolve(true);
+    if (run.drain) return run.drain;
+    const mining=run.selection && row("Mining","Stopping with the local node.");
+    const cli=row("Local node (CLI)","Waiting for the client to finish writes and exit.");
+    run.reportPipeError=()=>cli("error","The control pipe failed. Waiting for the client to exit.");
+    paintClose();
+    run.drain=stop().then(result=>{
+      const ok=result.state==="stopped";
+      if (mining) mining(ok?"done":"error",ok?"Mining stopped.":"The mining process exited with an error.");
+      cli(ok?"done":"error",ok?"Client closed.":result.error);
+      return ok;
+    });
+    return run.drain;
+  }
+
+  async function stopOnly() {
+    if (!active) return status;
+    progress("Stopping safely");
+    await drainClient();
+    if (!quitting && screen) {
+      clearTimeout(slowTimer);
+      screen.finished=true;
+      paintClose();
+      screen=null;
+    }
+    return status;
+  }
+
+  function closeSafely(launchInstaller) {
+    if (quitting) return closePromise;
+    quitting=true;
+    const view=progress("Closing safely");
+    const walletDone=row("Wallet",walletCalls?"Finishing wallet operations.":"Locking the wallet.");
+    const updateDone=row("Updates","Finishing update checks and file cleanup.");
+    const installer=launchInstaller && row("Installer","Waiting for a clean shutdown.");
+    const scan=inventory && row("Device detection","Waiting for the current check.");
+    paintClose();
+    if (!interrupted && !win.isDestroyed()) {
+      if (win.isMinimized?.()) win.restore?.();
+      win.show?.();
+      win.focus?.();
+    }
+    const walletReady=walletCalls ? new Promise(resolve=>{walletDrained=resolve;}) : Promise.resolve();
+    const scanReady=scan ? new Promise(resolve=>{inventoryDrained=resolve;}) : Promise.resolve();
+    const tasks=[
+      drainClient(),
+      walletReady.then(()=>{
+        wallet.lock();
+        walletDone(walletFailed?"error":"done",walletFailed ?
+          "Wallet locked. A wallet request did not finish successfully. Check its status before retrying." : "Wallet locked.");
+        return !walletFailed;
+      }),
+      scanReady.then(()=>{if (scan) scan("done","Device check finished.");return true;}),
+      Promise.allSettled([updates,cliUpdates].map(updater=>Promise.resolve().then(()=>updater.close())))
+        .then(results=>{
+          const ok=results.every(r=>r.status==="fulfilled");
+          updateDone(ok?"done":"error",ok?"Update checks stopped.":"Update cleanup failed.");
+          return ok;
+        })
+    ];
+    // Keep the progress view visible even when there is no running node.
+    if (app.isPackaged && !interrupted) tasks.push(new Promise(resolve=>setTimeout(()=>resolve(true),600)));
+    closePromise=Promise.allSettled(tasks).then(async results=>{
+      let ok=results.every(r=>r.status==="fulfilled" && r.value===true);
+      if (installer) {
+        if (!ok || interrupted || web.isDestroyed()) {
+          ok=false;
+          installer("error","Installation canceled.");
+        } else {
+          installer("pending","Verifying the installer.");
+          try {
+            await launchInstaller();
+            installer("done","Installer opened.");
+          } catch {
+            ok=false;
+            installer("error","Installer could not be verified or opened.");
+          }
+        }
+      }
+      clearTimeout(slowTimer);
+      if (!ok) {
+        interrupted=true;
+        view.error="Shutdown reported a problem. Check Logs after reopening Desktop.";
+        paintClose();
+        if (!web.isDestroyed() && !win.isDestroyed()) {
+          try {
+            await dialog.showMessageBox(win,{type:"error",title:"Closing safely",message:view.error,
+              detail:view.rows.filter(r=>r.state==="error").map(r=>r.detail).join("\n"),
+              buttons:["Close Desktop"],defaultId:0,cancelId:0,noLink:true});
+          } catch { /* Session shutdown can destroy the parent window. */ }
+        }
+      }
+      allowExit=true;
+      app.quit();
+      return ok;
+    });
+    return closePromise;
+  }
+
+  requestQuit=()=>closeSafely();
+  function interceptClose(event) {
+    if (allowExit || event.defaultPrevented) return;
+    event.preventDefault();
+    requestQuit();
+  }
+  win.on("close",interceptClose);
+  win.on("query-session-end",interceptClose);
+  web.on("did-finish-load",paintClose);
+
   web.setWindowOpenHandler(() => ({action: "deny"}));
   for (const name of ["will-navigate", "will-redirect", "will-attach-webview"]) {
     web.on(name, event => event.preventDefault());
   }
   web.on("render-process-gone", () => { interrupted = true; diagnostics.record("renderer-gone"); app.quit(); });
   for (const [name, action] of Object.entries({
-    status: async () => ({...await readStatus(),updatePhase:(await updates.action("status")).phase}), start, stop, devices, lookup,
+    status: async () => ({...await readStatus(),updatePhase:(await updates.action("status")).phase}), start, stop:stopOnly, devices, lookup,
     settings: request=>settings.action(request?.action,request?.value),
     activity: ()=>{ if(win.isFocused()) wallet.activity?.(); },
     updates: action => updates.action(action),
@@ -497,7 +625,11 @@ function show() {
     wallet: async request => {
       walletCalls++;
       try { return await wallet.invoke(request.action, request.input); }
-      finally { walletCalls--; }
+      catch (error) {
+        if (quitting && ["create","restore","add","send","retry"].includes(request.action)) walletFailed=true;
+        throw error;
+      }
+      finally { if (--walletCalls===0) walletDrained?.(); }
     },
     sessions:async action=>{
       if (action==="clear") {
@@ -521,11 +653,11 @@ function show() {
           event.senderFrame !== web.mainFrame || event.senderFrame.url !== index) {
         throw new Error("Untrusted launcher request.");
       }
-      if (installing && !["status","updates"].includes(name)) throw Error("Update in progress.");
+      if ((installing || active?.stopping) && !["status","updates","stop"].includes(name)) throw Error("Update in progress.");
       return action(options);
     });
   }
-  win.once("ready-to-show", () => settings.ready(process.argv?.includes("--background")));
+  win.once("ready-to-show", () => {if (quitting) paintClose(); else settings.ready(process.argv?.includes("--background"));});
   historyStore = require("./mining-history.cjs").createMiningHistory(app.getPath("userData"));
   const loading = win.loadURL(index);
   diagnostics = openDiagnostics(app.getPath("userData"));
@@ -535,8 +667,8 @@ function show() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   if (!windows) {
-    process.once("SIGINT", () => app.quit());
-    process.once("SIGTERM", () => app.quit());
+    process.on("SIGINT", () => app.quit());
+    process.on("SIGTERM", () => app.quit());
   }
   app.on("second-instance", () => {
     if (win && !win.isDestroyed()) {
@@ -546,13 +678,9 @@ else {
     }
   });
   app.on("before-quit", event => {
-    inventory?.kill();
-    if (!active) return;
+    if (allowExit || !requestQuit) return;
     event.preventDefault();
-    if (quitting) return;
-    quitting = true;
-    if (win && !win.isDestroyed()) win.hide();
-    stop().then(() => app.quit());
+    requestQuit();
   });
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(show).catch(() => {

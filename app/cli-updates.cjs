@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const {createHash,randomUUID} = require("node:crypto");
-const {download,makeReader,newer,stable} = require("./updates.cjs");
+const {download,makeReader,newer,stable,sharedRateGate,updateSchedule,RateLimit} = require("./updates.cjs");
 
 const feed = "https://api.github.com/repos/RasterChain/RasterChain/releases/latest";
 const releases = "https://github.com/RasterChain/RasterChain/releases/download/";
@@ -33,7 +33,7 @@ function atomic(file,bytes,mode=0o600) {
   } finally { try { fs.unlinkSync(tmp); } catch {} }
 }
 
-function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract}) {
+function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract,rateGate=sharedRateGate}) {
   valid(["linux","win32"].includes(platform) && stable.test(bundled.version));
   const arch=platform==="win32"?"windows-amd64":"linux-amd64";
   const name="RasterChain-"+arch+".zip";
@@ -41,9 +41,10 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract})
   const receipt=path.join(folder,"selected.bin");
   const preference=path.join(dir,"cli-update-checks.json");
   const filename=h=>path.join(folder,h+(platform==="win32"?".exe":""));
-  let controller,busy=false,closed=false,timer;
-  const read=makeReader(fetch,()=>controller.signal);
+  let controller,busy=false,closed=false,working;
+  const read=makeReader(fetch,()=>controller.signal,rateGate);
   const state={current:bundled.version,enabled:true,phase:"idle",message:"",canRestore:fs.existsSync(receipt)};
+  const schedule=updateSchedule(action,()=>state.enabled && !busy,rateGate,30000);
   let inspected=false,activeFile;
   for (const file of [preference,path.join(dir,"update-checks.json")]) {
     try {regular(file,1024);state.enabled=JSON.parse(fs.readFileSync(file,"utf8")).enabled===true;break;}
@@ -179,6 +180,10 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract})
     if(closed || name==="status") return {...state};
     if(busy) throw Error("Wait for the current check to finish.");
     busy=true;
+    working=perform(name);
+    return working;
+  }
+  async function perform(name) {
     try {
       if(name==="check") await check();
       else if(name==="enable" || name==="disable") {
@@ -186,9 +191,10 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract})
         atomic(preference,JSON.stringify({enabled:name==="enable"}));
         state.enabled=name==="enable";
       }
-    } catch {
-      note("error",name==="check"?"Unable to verify the CLI update. Check the network, disk space and system keyring.":"Could not save the CLI update preference.");
-    } finally {busy=false;}
+    } catch (error) {
+      if(!closed) note("error",error instanceof RateLimit?error.message:name==="check"?
+        "Unable to verify the CLI update. Check the network, disk space and system keyring.":"Could not save the CLI update preference.");
+    } finally {busy=false;if(!closed)schedule.retry();}
     return {...state};
   }
   function restore(){
@@ -202,15 +208,7 @@ function createCliUpdates({dir,bundled,platform,storage,fetch=download,extract})
     note("idle","The bundled CLI will be used. Automatic CLI checks are off.");
     return {...state};
   }
-  function start() {
-    if(closed || timer) return;
-    const tick=async()=>{
-      if(state.enabled && !busy) await action("check");
-      if(!closed)timer=setTimeout(tick,6*60*60*1000);
-    };
-    timer=setTimeout(tick,30000);
-  }
-  function close(){closed=true;clearTimeout(timer);controller?.abort();}
-  return {action,start,close,select,restore};
+  async function close(){closed=true;schedule.close();controller?.abort();await working;}
+  return {action,start:schedule.start,close,isBusy:()=>busy,select,restore};
 }
 module.exports={createCliUpdates};

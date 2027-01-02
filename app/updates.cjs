@@ -10,6 +10,69 @@ const feed = "https://api.github.com/repos/RasterChain/Desktop/releases/latest";
 const stable = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const hex = /^[0-9a-f]{64}$/;
 const maxPackage = 512 * 1024 * 1024;
+const checkInterval = 6 * 60 * 60 * 1000;
+
+class RateLimit extends Error {
+  constructor(until) {
+    super(`GitHub is limiting update checks. Retry after ${new Date(Math.ceil(until/1000)*1000).toISOString().slice(0,19).replace("T"," ")} UTC.`);
+  }
+}
+
+function createRateGate({now=Date.now,setTimer=setTimeout,clearTimer=clearTimeout}={}) {
+  let until=0;
+  let last=Promise.resolve();
+  function request(fetch,url,options) {
+    let started=false;
+    const task=last.then(async()=>{
+      options.signal.throwIfAborted();
+      if(now()<until) throw new RateLimit(until);
+      started=true;
+      const response=await fetch(url,options);
+      if(options.signal.aborted){response.body?.destroy?.();options.signal.throwIfAborted();}
+      const retry=response.headers?.get("retry-after");
+      const emptyQuota=response.headers?.get("x-ratelimit-remaining")==="0";
+      if(response.status===429 || (response.status===403 && (emptyQuota || retry))) {
+        response.body?.destroy?.();
+        const time=now();
+        const retryAt=/^\d+$/.test(retry??"") ? time+Number(retry)*1000 : Date.parse(retry??"");
+        const reset=Number(response.headers?.get("x-ratelimit-reset"))*1000;
+        until=time+Math.min(checkInterval,Math.max(60000,(retryAt||0)-time,(reset||0)-time));
+        throw new RateLimit(until);
+      }
+      return response;
+    });
+    last=task.catch(()=>{});
+    return Promise.race([task,new Promise((_,reject)=>{
+      const aborted=()=>{if(!started) reject(options.signal.reason);};
+      options.signal.addEventListener("abort",aborted,{once:true});
+      if(options.signal.aborted) aborted();
+      void task.finally(()=>options.signal.removeEventListener("abort",aborted)).catch(()=>{});
+    })]);
+  }
+  return {request,now,setTimer,clearTimer,get until(){return until;}};
+}
+
+const sharedRateGate=createRateGate();
+
+function updateSchedule(action,enabled,gate,initial) {
+  let timer,started=false,closed=false;
+  function plan(delay) {
+    if(closed) return;
+    gate.clearTimer(timer);
+    timer=gate.setTimer(async()=>{
+      timer=undefined;
+      if(closed) return;
+      if(enabled()) await action("check");
+      if(!timer) plan(checkInterval);
+    },delay);
+    timer?.unref?.();
+  }
+  return {
+    start(){if(!started){started=true;if(!timer)plan(initial);}},
+    retry(){if(enabled() && gate.until>gate.now()) plan(gate.until-gate.now());},
+    close(){closed=true;gate.clearTimer(timer);timer=undefined;}
+  };
+}
 
 function requireValid(value) {
   if (!value) throw Error("Update verification failed.");
@@ -37,12 +100,12 @@ async function digestFile(file) {
   return hash.digest("hex");
 }
 
-function makeReader(fetch,signalForRequest) {
+function makeReader(fetch,signalForRequest,rateGate=sharedRateGate) {
   return async function read(url,limit,asset,handle,raw=false) {
     const signal=AbortSignal.any([signalForRequest(),AbortSignal.timeout(handle||raw?240000:20000)]);
     let response;
     for (let attempt=0;attempt<3;attempt++) {
-      response=await fetch(url,{redirect:"manual",signal});
+      response=await rateGate.request(fetch,url,{redirect:"manual",signal});
       if (response.status===200) break;
       response.body?.destroy?.();
       requireValid(asset && [301,302,303,307,308].includes(response.status));
@@ -67,18 +130,19 @@ function makeReader(fetch,signalForRequest) {
   };
 }
 
-function createUpdates({dir,current,kind,fetch=download,install,releases}) {
+function createUpdates({dir,current,kind,fetch=download,install,releases,rateGate=sharedRateGate}) {
   requireValid(stable.test(current));
   const folder=path.join(dir,"updates");
   const prefs=path.join(dir,"update-checks.json");
   let enabled=true;
   try { enabled=JSON.parse(fs.readFileSync(prefs,"utf8")).enabled===true; }
   catch (e) { if (e.code!=="ENOENT") enabled=false; }
-  let state={phase:"idle",current,enabled}, busy=false, closed=false, timer, candidate, controller;
+  let state={phase:"idle",current,enabled}, busy=false, closed=false, candidate, controller, working, handingOff=false;
   const snapshot=()=>({...state});
   const publish=(phase,message="")=>{state={...state,phase,message};};
 
-  const read=makeReader(fetch,()=>controller.signal);
+  const read=makeReader(fetch,()=>controller.signal,rateGate);
+  const schedule=updateSchedule(action,()=>state.enabled && !busy,rateGate,15000);
 
   async function prune(keep) {
     let entries;
@@ -170,6 +234,10 @@ function createUpdates({dir,current,kind,fetch=download,install,releases}) {
       return snapshot();
     }
     busy=true;
+    working=perform(name);
+    return working;
+  }
+  async function perform(name) {
     try {
       if (name==="check") await check();
       else if (name==="enable" || name==="disable") {
@@ -182,25 +250,21 @@ function createUpdates({dir,current,kind,fetch=download,install,releases}) {
         } finally { await fs.promises.unlink(tmp).catch(()=>{}); }
       } else if (name==="install" && state.phase==="ready" && candidate) {
         await candidate.revalidate();
-        if (!closed && await install(candidate.file,candidate.version,candidate.valid)) publish("idle","Installer opened.");
+        if (!closed) {
+          handingOff=true;
+          try { if (await install(candidate.file,candidate.version,candidate.valid)) publish("idle","Installer opened."); }
+          finally { handingOff=false; }
+        }
       }
-    } catch {
+    } catch (error) {
       candidate=null;
-      publish("error",name==="install"?"Could not safely start the installer. Check again or use GitHub Releases.":
+      if(!closed) publish("error",error instanceof RateLimit?error.message:name==="install"?"Could not safely start the installer. Check again or use GitHub Releases.":
         name==="check"?"Could not retrieve or verify the GitHub release. Try again later.":"Could not save update preferences.");
-    } finally { busy=false; }
+    } finally { busy=false; if(!closed) schedule.retry(); }
     return snapshot();
   }
-  function start() {
-    if (closed || timer) return;
-    const next=async()=>{
-      if (state.enabled) await action("check");
-      if (!closed) timer=setTimeout(next,6*60*60*1000);
-    };
-    timer=setTimeout(next,15000);
-  }
-  function close(){closed=true;clearTimeout(timer);controller?.abort();}
-  return {action,start,close};
+  async function close(){closed=true;schedule.close();controller?.abort();if(!handingOff) await working;}
+  return {action,start:schedule.start,close,isBusy:()=>busy};
 }
 
-module.exports={createUpdates,releasesURL,download,makeReader,newer,stable};
+module.exports={createUpdates,releasesURL,download,makeReader,newer,stable,createRateGate,sharedRateGate,updateSchedule,RateLimit};

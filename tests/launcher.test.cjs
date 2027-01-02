@@ -19,26 +19,43 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     createRequire(require.resolve("../build/package.json"))("@electron/asar").extractFile(archive,file).toString() :
     fs.readFileSync(path.join(source,file),"utf8");
   const profile = JSON.parse(read("package.json"));
-  assert.equal(profile.version,"1.0.5");
+  assert.equal(profile.version,"1.0.6");
   const dummy = "inert child";
   fs.writeFileSync(path.join(root,"rasterchain-core"),dummy);
   if (archive) assert.match(profile.coreSha256,/^[0-9a-f]{64}$/);
   profile.coreSha256 = createHash("sha256").update(dummy).digest("hex");
   const handlers = new Map();
-  const web = Object.assign(new EventEmitter(),{isDestroyed:()=>false, setWindowOpenHandler(){},send(){},
+  const progress=[];
+  const web = Object.assign(new EventEmitter(),{isDestroyed:()=>false,setWindowOpenHandler(){},
+    send(name,payload){ if(name==="raster:closing") progress.push(structuredClone(payload)); },
     mainFrame:{url:"rasterapp://desktop/index.html"}});
   const event = {sender:web,senderFrame:web.mainFrame};
   const invoke = (name,input)=>handlers.get("raster:"+name)(event,input);
   let answer=0, prompt, child, args, quits=0;
   const app = Object.assign(new EventEmitter(),{setName(){},enableSandbox(){},disableHardwareAcceleration(){},
     commandLine:{appendSwitch(){}},requestSingleInstanceLock:()=>true,whenReady:()=>Promise.resolve(),
-    getPath:()=>root,quit:()=>quits++});
+    getPath:()=>root,quit(){
+      let prevented=false;
+      app.emit("before-quit",{preventDefault(){prevented=true;},get defaultPrevented(){return prevented;}});
+      if (!prevented) {quits++; app.emit("will-quit");}
+    }});
   const electron = {protocol:{registerSchemesAsPrivileged(schemes){assert.equal(schemes[0].scheme,"rasterapp");}},app,Menu:{setApplicationMenu(){}},powerMonitor:new EventEmitter(),
     ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},
     dialog:{showMessageBox:async (_,options)=>{prompt=options;return {response:answer};},
       showErrorBox(){assert.fail("startup failed");}},
     session:{fromPartition:()=>({protocol:{handle(scheme){assert.equal(scheme,"rasterapp");}},webRequest:{onBeforeRequest(){}},setPermissionCheckHandler(){},setPermissionRequestHandler(){},on(){}})},
-    BrowserWindow:class extends EventEmitter {webContents=web;isDestroyed(){return false;}loadURL(){}}
+    BrowserWindow:class extends EventEmitter {
+      webContents=web;
+      visible=true;
+      isDestroyed(){return false;}
+      isVisible(){return this.visible;}
+      isMinimized(){return false;}
+      show(){this.visible=true;}
+      hide(){this.visible=false;}
+      restore(){this.show();}
+      focus(){}
+      loadURL(){}
+    }
   };
   const platform = Object.assign(new EventEmitter(),{platform:"linux",resourcesPath:root,env:{}});
   const genesis="0xa985b5600739efbcbf66ae28f0d80a99be407e1610acc463a15b3b3a9af2d5fb";
@@ -71,7 +88,14 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
     if (name==="node:child_process") return {execFile:()=>assert.fail("hardware access"),spawn:(_,a)=>{
       args=a;
       child = new EventEmitter();
-      child.stdin = Object.assign(new EventEmitter(),{end:()=>setImmediate(()=>child.emit("close",0))});
+      const proc=child;
+      proc.kill=()=>assert.fail("A normal shutdown must not kill the client");
+      proc.stdin = Object.assign(new EventEmitter(),{end(bytes){
+        assert.deepEqual(bytes,Buffer.from([1]));
+        assert.ok(!this.writableEnded);
+        this.writableEnded=true;
+        setImmediate(()=>proc.emit("close",0));
+      }});
       child.stderr = Object.assign(new EventEmitter(),{setEncoding(){return this;}});
       return child;
     }};
@@ -134,6 +158,8 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   assert.equal((await invoke("status")).mining,null);
   assert.equal((await inFlight).mining,null);
   assert.equal((await stopping).state,"stopped");
+  assert.ok(child.stdin.writableEnded);
+  assert.ok(progress.some(p=>p.title==="Stopping safely" && p.rows.some(row=>row.state==="pending")));
   assert.equal((await invoke("status")).mining,null);
   await invoke("start",{...options,pool:false,reportMining:true});
   assert.equal(args.filter(a=>a==="--report-mining").length,1);
@@ -174,7 +200,7 @@ test("packaged launcher requires explicit mining consent, closes cleanly and det
   answer=1;
   assert.equal((await invoke("sessions","clear")).sessions.length,0);
   web.emit("render-process-gone");
-  app.emit("will-quit");
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(quits,1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root,"desktop-diagnostics-v1.json"))).dirty,true);
 });

@@ -141,6 +141,7 @@ async function invoke(channel,...args) {
 
 contextBridge.exposeInMainWorld("raster", Object.freeze({
   wallet: (action, input = {}) => invoke("wallet", {action, input}),
+  onClosing: callback => { ipcRenderer.on("raster:closing", (_event,state) => callback(state)); },
   onLock: callback => { ipcRenderer.on("raster:locked", () => callback()); },
   status: () => invoke("status"),
   start: options => invoke("start", options),
